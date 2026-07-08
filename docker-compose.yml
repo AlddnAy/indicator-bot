@@ -1,0 +1,57 @@
+# ─────────────────────────────────────────────────────────────────────────
+# Indicator-Bot — Docker Compose (Faz J: tek-tuş üretim)
+# ─────────────────────────────────────────────────────────────────────────
+# Kullanım:
+#   docker compose up -d --build   # ayağa kaldır (arka planda)
+#   docker compose logs -f         # canlı log
+#   docker compose down            # durdur
+# Veya Makefile kısayolları: make up / make logs / make down
+# ─────────────────────────────────────────────────────────────────────────
+
+services:
+  indicator-bot:
+    build: .
+    container_name: indicator-bot
+    # Konteyner çökerse / makine yeniden başlarsa otomatik kalk (üretim için).
+    restart: unless-stopped
+
+    # Tüm ayarlar .env'den okunur (anahtarlar imaja gömülmez).
+    env_file: .env
+
+    ports:
+      - "5001:5001"
+
+    volumes:
+      # SQLite DB + raporlar konteyner yeniden kurulsa da KORUNUR (kalıcı veri).
+      - ./data:/app/data
+      # .env'i salt-okunur bağla (uygulama içinden de okunabilsin).
+      - ./.env:/app/.env:ro
+
+    # Sağlık kontrolü — /health 200 dönmüyorsa konteyner "unhealthy" işaretlenir.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # ngrok tüneli — bota dışarıdan (TradingView) erişim için public URL.
+  # "tunnel" profili: `make up` ile bot + ngrok birlikte kalkar.
+  # Gerekli .env: NGROK_AUTHTOKEN (ngrok hesabından), NGROK_DOMAIN (ücretsiz sabit domain).
+  # ngrok panelini http://localhost:4040 adresinden izleyebilirsin.
+  # ─────────────────────────────────────────────────────────────────────────
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: indicator-ngrok
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    depends_on:
+      - indicator-bot
+    environment:
+      # ngrok imajı NGROK_AUTHTOKEN env'ini otomatik kullanır.
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
+    # Bot konteynerinin 5001 portuna sabit domain ile tünel aç.
+    command: ["http", "http://indicator-bot:5001", "--domain=${NGROK_DOMAIN}", "--log=stdout"]
+    ports:
+      - "4040:4040"   # ngrok web arayüzü (public URL + istek logları)

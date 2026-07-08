@@ -1,0 +1,5 @@
+# Geliştirme / test bağımlılıkları.
+# Üretim için yalnızca requirements.txt yeterli — bunları test çalıştıracaksan kur:
+#   .venv/bin/pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8.0

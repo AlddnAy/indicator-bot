@@ -1,0 +1,92 @@
+[
+  {
+    "version": "Faz 30",
+    "date": "2026-07-06",
+    "title": "Panel giriş (login) sistemi — internete açık deploy için güvenlik",
+    "body": "Panel bir sunucuya deploy edileceği için tam kullanıcı girişi eklendi. Kullanıcı adı + şifre ile giriş; şifreler pbkdf2:sha256 ile hash'lenerek saklanır (asla düz metin). Giriş yapmadan panel ve tüm /api uçları erişilemez (login_required). 'Kullanıcılar' sekmesinden giriş yapan kişi yeni kullanıcı oluşturabilir. İki başlangıç kullanıcısı seed edildi. /health açık (probe), /webhook kendi token'ıyla korunur. Oturum imzalı çerez (HTTPONLY, SameSite=Lax, 7 gün). 311 test geçiyor (+24 auth)."
+  },
+  {
+    "version": "Faz 29",
+    "date": "2026-07-01",
+    "title": "Aynı yönde pozisyona ekleme (pyramiding) — panelden aç/kapa",
+    "body": "Yeni panel ayarı: 'Aynı Yönde Ekle'. Kapalıyken (varsayılan) aynı sembolde aynı yönde ikinci sinyal atlanır. Açıkken ikinci sinyal mevcut pozisyona eklenir (Binance one-way modunda miktar artar, ortalama giriş değişir); eski stop/TP iptal edilip ikinci sinyalin stop/TP'si tüm büyümüş pozisyona kurulur. Ayrı bildirim: '➕ pozisyona eklendi'. Dikkat: pozisyon büyüdüğü için risk de artar."
+  },
+  {
+    "version": "Faz 28",
+    "date": "2026-07-01",
+    "title": "KRİTİK: exchangeInfo yanlış sembol bug'ı düzeltildi (DOGE stop<0)",
+    "body": "DOGE SHORT'ta 'Stop price less than zero [-4006]' hatası alınıyordu. Kök sebep çok geniş bir bug'mış: Binance futures exchangeInfo 'symbol' parametresini bazen yok sayıp tüm sembolleri döndürüyor; bot da listenin ilk sembolünü (syms[0]) alıp YANLIŞ tick_size/step_size/min_notional kullanıyordu. Bu yüzden tüm coinler yanlış fiyat/miktar filtresi alıyordu (precision-retry ile maskeleniyordu). Artık listede doğru sembol aranıyor. DOGE gibi düşük fiyatlı coinlerin TP/SL fiyatları da artık tick'e doğru yuvarlanıyor."
+  },
+  {
+    "version": "Faz 27",
+    "date": "2026-07-01",
+    "title": "Minimum stop mesafesi koruması + 5 işlem ayarı",
+    "body": "XRP gibi oynak coinlerde stop girişe çok yakın olunca (dar stop) açılış spike'ı stop'u anında geçiyor, SL 'immediately trigger' alıyor ve pozisyon güvenlik için kapanıyordu. Artık stop girişe belirlenen %'den (varsayılan %0.4) yakınsa işlem hiç açılmıyor (baştan eleniyor). Eşik panelden ayarlanabilir. Ayrıca margin nedeniyle max 2 işlem sorunu için risk %3 + kaldıraç 15x yapıldı → aynı anda ~6 işlem açılabiliyor."
+  },
+  {
+    "version": "Faz 26",
+    "date": "2026-06-29",
+    "title": "Koruma Nöbetçisi — eksik TP/SL'i otomatik tamamlar",
+    "body": "XRP gibi oynak coinlerde açılış spike'ı yüzünden TP kurulamayınca pozisyon TP'siz kalabiliyordu (webhook retry 4.5s bazen yetmiyor). Artık tracker her 15 saniyede açık pozisyonları tarıyor; TP veya SL'i eksik olanı otomatik kuruyor (fiyat normale dönünce). Bir kez kurulunca tekrar denemez. Webhook'u hiç bloke etmez. Bu sorun artık manuel müdahale gerektirmiyor."
+  },
+  {
+    "version": "Faz 25",
+    "date": "2026-06-29",
+    "title": "Yeni kontrol paneli — ayarlar, canlı işlemler, kâr raporu, wiki, changelog",
+    "body": "Panel baştan yenilendi. Slippage eşikleri, bekleme süresi ve bildirim aç/kapa artık panelden ayarlanabiliyor (yeniden başlatma gerekmez). Yeni sekmeler: Genel Bakış, Canlı İşlemler (açık pozisyonlar + canlı PnL + SL/TP), Kâr Raporu (günlük/haftalık/aylık kâr + kazanç oranı + işlem geçmişi), Wiki (botun tüm kuralları), Changelog (bu liste)."
+  },
+  {
+    "version": "Faz 24",
+    "date": "2026-06-29",
+    "title": "Koruma 'immediately trigger' otomatik retry",
+    "body": "XRP gibi oynak coinlerde işlem açılışında fiyat anlık spike yapıp TP/SL'i reddettiriyordu. Artık bot 'immediately trigger' alınca 1.5 saniye bekleyip otomatik tekrar deniyor (3 kez) — fiyat normale dönünce koruma kuruluyor. Ayrıca: openAlgoOrders endpoint'inin koruma emirlerini bazen boş gösterdiği keşfedildi (emirler aslında var)."
+  },
+  {
+    "version": "Faz 23",
+    "date": "2026-06-29",
+    "title": "Zaman dilimine göre slippage eşiği",
+    "body": "Slippage kabul eşiği artık mum dilimine göre: 1dk %0.4, 5-30dk %0.5, 45dk-1sa %0.6, 2-4sa %0.7, günlük %0.8. Büyük mumda fiyat daha çok oynadığı için tolerans yüksek. Alarm mesajına timeframe ({{interval}}) eklenmeli. TradingView tetiklemesi 'Çubuk Kapanışında Bir Kez' olmalı (sürekli aktif + repaint yok)."
+  },
+  {
+    "version": "Faz 22",
+    "date": "2026-06-29",
+    "title": "Mum-süpürme koruması",
+    "body": "Sinyal mumu çok büyükse ve TP veya SL'yi süpürdüyse, fiyat o seviyeye zaten değmiş = likidite toplanmış = işlem amaçsız → bot işlemi atlıyor. Alarm mesajına candle_high ({{high}}) ve candle_low ({{low}}) eklenmeli."
+  },
+  {
+    "version": "Faz 21",
+    "date": "2026-06-29",
+    "title": "Slippage koruması (hibrit) + kapanış sebebi düzeltmesi",
+    "body": "Fiyat indikatörün giriş çizgisinden çok saparsa bot işlemi açmıyor (kötü risk/ödül engellenir). Sapma orta seviyedeyse birkaç saniye gir çizgisine dönmesini bekliyor. Alarm mesajına entry (giriş fiyatı) eklenmeli. Ayrıca kapanış sebebi (TP/SL) artık kâr/zarar yönüne göre belirleniyor (eskiden fiyat-yakınlığı ile yanlış belirleniyordu)."
+  },
+  {
+    "version": "Faz 20",
+    "date": "2026-06-26",
+    "title": "Pozisyon kapatma precision-retry (kritik bug)",
+    "body": "Açılış emrinde precision-retry vardı ama kapatma emrinde yoktu. XRP gibi tuhaf precision'lı sembollerde koruma kurulamayınca pozisyon kapatılamıyor, korumasız kalıyordu (gerçek zarara yol açtı). Kapatma da artık precision-retry yapıyor."
+  },
+  {
+    "version": "Faz 19",
+    "date": "2026-06-26",
+    "title": "Koruma garantisi + risk/kaldıraç ayarı",
+    "body": "SL kurulamazsa pozisyon güvenlik için otomatik kapatılır (korumasız pozisyon asla kalmaz). Risk %5 + kaldıraç 10x ayarlandı."
+  },
+  {
+    "version": "Faz 17",
+    "date": "2026-06-26",
+    "title": "Reverse + tek pozisyon mantığı",
+    "body": "Aynı yönde sinyal gelirse mevcut pozisyona dokunulmaz; ters yön gelirse eski pozisyon kapatılıp yeni açılır. Aynı anda tek pozisyon (sembol başına)."
+  },
+  {
+    "version": "Faz 15",
+    "date": "2026-06-26",
+    "title": "Futures CANLI — gerçek işlem doğrulandı",
+    "body": "Binance USDⓈ-M Futures'ta gerçek LONG ve SHORT işlemler açılıyor. Binance'in yeni Algo Order API'sine (koşullu TP/SL) geçildi. İlk gerçek işlem TP ile kâr etti."
+  },
+  {
+    "version": "Faz 13",
+    "date": "2026-06-25",
+    "title": "Canlı ayar paneli + Wiki + Docker/ngrok",
+    "body": "Panelden risk/kaldıraç/long-short ayarları, statik wiki, tek-tuş Docker + ngrok kurulumu."
+  }
+]

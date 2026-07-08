@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Indicator Bot · Giriş</title>
+<style>
+  /* ── Panel ile aynı tema değişkenleri (dark) ──────────────────────────── */
+  :root{
+    --bg:#0b0f16; --bg2:#0f1622; --panel:#151e2e; --panel2:#1a2434;
+    --border:#26334a; --border2:#33425e;
+    --text:#e7ecf3; --muted:#8b9bb4; --faint:#5d6b82;
+    --accent:#3d8bfd; --accent2:#2563eb;
+    --ok:#3ecf8e; --err:#f07178; --errbg:#2c1517;
+    --shadow:0 6px 24px rgba(0,0,0,.35);
+    --r:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:linear-gradient(180deg,var(--bg),var(--bg2));
+    color:var(--text);min-height:100vh;
+    display:grid;place-items:center;padding:1.1rem;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+    font-size:14px;line-height:1.5;
+  }
+  /* ── Giriş kartı ──────────────────────────────────────────────────────── */
+  .loginwrap{width:100%;max-width:23rem}
+  .brand{display:flex;flex-direction:column;align-items:center;gap:.6rem;margin-bottom:1.4rem}
+  .brand .logo{width:52px;height:52px;border-radius:14px;
+    background:linear-gradient(135deg,var(--accent),#7c3aed);
+    display:grid;place-items:center;font-size:1.6rem;box-shadow:var(--shadow)}
+  .brand h1{font-size:1.35rem;font-weight:700;letter-spacing:.2px}
+  .brand .sub{font-size:.76rem;color:var(--muted);font-weight:500}
+
+  .card{background:var(--panel);border:1px solid var(--border);
+    border-radius:var(--r);padding:1.4rem;box-shadow:var(--shadow)}
+  .card h2{font-size:1rem;margin-bottom:1rem;text-align:center}
+
+  .field{margin-bottom:.9rem}
+  .field label{display:block;font-size:.82rem;font-weight:600;margin-bottom:.35rem}
+  .field input{width:100%;background:var(--bg2);color:var(--text);
+    border:1px solid var(--border2);border-radius:9px;padding:.6rem .7rem;font-size:.95rem}
+  .field input:focus{outline:0;border-color:var(--accent)}
+
+  button.btn{width:100%;border:0;border-radius:10px;padding:.7rem 1.1rem;
+    font-size:.95rem;font-weight:700;cursor:pointer;color:#fff;margin-top:.4rem;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));transition:.15s}
+  button.btn:hover{filter:brightness(1.1)}
+  button.btn:disabled{opacity:.5;cursor:not-allowed}
+
+  .msg{margin-top:.9rem;font-size:.84rem;font-weight:600;text-align:center;min-height:1.2rem}
+  .msg.err{color:var(--err)}
+  .msg.ok{color:var(--ok)}
+</style>
+</head>
+<body>
+  <div class="loginwrap">
+    <div class="brand">
+      <div class="logo">📈</div>
+      <h1>Indicator Bot</h1>
+      <div class="sub">Kontrol Paneli · Giriş</div>
+    </div>
+
+    <div class="card">
+      <h2>Hesabınıza giriş yapın</h2>
+      <form id="loginForm" autocomplete="on">
+        <div class="field">
+          <label for="username">Kullanıcı Adı</label>
+          <input type="text" id="username" name="username" autocomplete="username" required autofocus />
+        </div>
+        <div class="field">
+          <label for="password">Şifre</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required />
+        </div>
+        <button class="btn" type="submit" id="loginBtn">Giriş</button>
+        <div class="msg" id="msg"></div>
+      </form>
+    </div>
+  </div>
+
+<script>
+/* ── Giriş formu — POST /login (JSON) ────────────────────────────────────── */
+const $ = (id) => document.getElementById(id);
+const form = $("loginForm");
+const msg = $("msg");
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  msg.textContent = "giriş yapılıyor…";
+  msg.className = "msg";
+  $("loginBtn").disabled = true;
+  try{
+    const r = await fetch("/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username, password}),
+    });
+    const d = await r.json().catch(() => ({}));
+    if(r.ok && d.ok){
+      msg.textContent = "✓ başarılı, yönlendiriliyorsunuz…";
+      msg.className = "msg ok";
+      window.location = "/";
+    }else{
+      msg.textContent = "✗ " + (d.error || "giriş başarısız");
+      msg.className = "msg err";
+    }
+  }catch(err){
+    msg.textContent = "✗ bağlantı hatası";
+    msg.className = "msg err";
+  }
+  $("loginBtn").disabled = false;
+});
+</script>
+</body>
+</html>

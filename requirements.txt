@@ -1,0 +1,6 @@
+# Her platformda kurulur (yerel test için HTTP sunucusu).
+Flask>=3.0.0
+# Werkzeug: Flask'ın bağımlılığı; şifre hashleme (generate/check_password_hash)
+# için açıkça belirtiyoruz (panel giriş sistemi kullanır).
+Werkzeug>=3.0.0
+python-dotenv>=1.0.0

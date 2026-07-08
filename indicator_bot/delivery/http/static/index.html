@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Indicator Bot · Kontrol Paneli</title>
+<style>
+  /* ── Tema değişkenleri (dark) ─────────────────────────────────────────── */
+  :root{
+    --bg:#0b0f16; --bg2:#0f1622; --panel:#151e2e; --panel2:#1a2434;
+    --border:#26334a; --border2:#33425e;
+    --text:#e7ecf3; --muted:#8b9bb4; --faint:#5d6b82;
+    --accent:#3d8bfd; --accent2:#2563eb;
+    --ok:#3ecf8e; --okbg:#0e2a20;
+    --warn:#f0b429; --warnbg:#2c2410;
+    --err:#f07178; --errbg:#2c1517;
+    --shadow:0 6px 24px rgba(0,0,0,.35);
+    --r:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:linear-gradient(180deg,var(--bg),var(--bg2));
+    color:var(--text);min-height:100vh;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+    font-size:14px;line-height:1.5;
+  }
+  .wrap{max-width:74rem;margin:0 auto;padding:1.1rem 1.1rem 4rem}
+
+  /* ── Üst başlık ───────────────────────────────────────────────────────── */
+  header{display:flex;align-items:center;justify-content:space-between;
+    flex-wrap:wrap;gap:.6rem;margin-bottom:1rem}
+  .brand{display:flex;align-items:center;gap:.6rem}
+  .brand .logo{width:38px;height:38px;border-radius:10px;
+    background:linear-gradient(135deg,var(--accent),#7c3aed);
+    display:grid;place-items:center;font-size:1.2rem;box-shadow:var(--shadow)}
+  .brand h1{font-size:1.18rem;font-weight:700;letter-spacing:.2px}
+  .brand .sub{font-size:.72rem;color:var(--muted);font-weight:500}
+
+  .statuspill{display:flex;align-items:center;gap:.45rem;
+    background:var(--panel);border:1px solid var(--border);
+    padding:.42rem .8rem;border-radius:999px;font-size:.8rem;font-weight:600}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--faint)}
+  .dot.live{background:var(--ok);box-shadow:0 0 0 3px var(--okbg)}
+  .dot.dry{background:var(--warn);box-shadow:0 0 0 3px var(--warnbg)}
+  .dot.down{background:var(--err);box-shadow:0 0 0 3px var(--errbg)}
+
+  /* Sağ üst: durum + kullanıcı kutusu */
+  .hdrright{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+  .userbox{display:flex;align-items:center;gap:.5rem;
+    background:var(--panel);border:1px solid var(--border);
+    padding:.3rem .3rem .3rem .8rem;border-radius:999px}
+  .userbox .uname{font-size:.8rem;font-weight:600;color:var(--text)}
+  button.btn.sm{padding:.35rem .8rem;font-size:.78rem}
+
+  /* ── Sekme çubuğu ─────────────────────────────────────────────────────── */
+  nav.tabs{display:flex;gap:.25rem;flex-wrap:wrap;
+    background:var(--panel);border:1px solid var(--border);
+    padding:.3rem;border-radius:var(--r);margin-bottom:1.1rem}
+  nav.tabs button{flex:1;min-width:7rem;border:0;background:transparent;
+    color:var(--muted);padding:.6rem .5rem;border-radius:10px;cursor:pointer;
+    font-size:.86rem;font-weight:600;transition:.15s;white-space:nowrap}
+  nav.tabs button:hover{color:var(--text);background:var(--panel2)}
+  nav.tabs button.active{color:#fff;background:linear-gradient(135deg,var(--accent),var(--accent2))}
+
+  /* ── Kartlar / bölümler ───────────────────────────────────────────────── */
+  .page{display:none;animation:fade .25s}
+  .page.active{display:block}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  .card{background:var(--panel);border:1px solid var(--border);
+    border-radius:var(--r);padding:1.1rem;margin-bottom:1rem;box-shadow:var(--shadow)}
+  .card h2{font-size:.98rem;margin-bottom:.2rem;display:flex;align-items:center;gap:.45rem}
+  .card .hint{font-size:.78rem;color:var(--muted);margin-bottom:.9rem}
+
+  .grid{display:grid;gap:.8rem}
+  .grid.c3{grid-template-columns:repeat(auto-fit,minmax(10rem,1fr))}
+  .grid.c4{grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr))}
+
+  /* Metrik kutusu */
+  .metric{background:var(--panel2);border:1px solid var(--border);
+    border-radius:12px;padding:.85rem .9rem}
+  .metric .label{font-size:.72rem;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.4px}
+  .metric .val{font-size:1.5rem;font-weight:700;margin-top:.25rem;line-height:1.1}
+  .metric .val.sm{font-size:1.15rem}
+  .pos{color:var(--ok)} .neg{color:var(--err)} .neu{color:var(--text)}
+
+  /* Tablolar */
+  .tablewrap{overflow-x:auto;border-radius:10px;border:1px solid var(--border)}
+  table{width:100%;border-collapse:collapse;font-size:.82rem;min-width:34rem}
+  th,td{padding:.6rem .7rem;text-align:left;white-space:nowrap}
+  thead th{background:var(--panel2);color:var(--muted);font-weight:600;
+    font-size:.72rem;text-transform:uppercase;letter-spacing:.4px;
+    border-bottom:1px solid var(--border)}
+  tbody tr{border-bottom:1px solid var(--border)}
+  tbody tr:last-child{border-bottom:0}
+  tbody tr:hover{background:var(--panel2)}
+  .badge{display:inline-block;padding:.16rem .5rem;border-radius:6px;
+    font-size:.72rem;font-weight:700}
+  .badge.long{background:var(--okbg);color:var(--ok)}
+  .badge.short{background:var(--errbg);color:var(--err)}
+  .badge.tp{background:var(--okbg);color:var(--ok)}
+  .badge.sl{background:var(--errbg);color:var(--err)}
+  .badge.man{background:var(--warnbg);color:var(--warn)}
+  .empty{text-align:center;color:var(--faint);padding:1.8rem;font-size:.85rem}
+
+  /* Ayar formu */
+  .field{margin-bottom:.9rem}
+  .field label{display:block;font-size:.82rem;font-weight:600;margin-bottom:.3rem}
+  .field .desc{font-size:.74rem;color:var(--muted);margin-bottom:.35rem}
+  .field input[type=number],.field input[type=password],.field input[type=text]{
+    width:100%;max-width:16rem;background:var(--bg2);color:var(--text);
+    border:1px solid var(--border2);border-radius:9px;padding:.5rem .65rem;font-size:.9rem}
+  .field input:focus{outline:0;border-color:var(--accent)}
+  .toggles{display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:1rem}
+  .toggle{display:flex;align-items:center;gap:.5rem;background:var(--panel2);
+    border:1px solid var(--border);border-radius:10px;padding:.55rem .8rem;cursor:pointer;
+    font-size:.84rem;font-weight:600;user-select:none}
+  .toggle input{width:17px;height:17px;accent-color:var(--accent);cursor:pointer}
+  .formgrid{display:grid;gap:.6rem 1.2rem;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
+  .subhead{font-size:.8rem;font-weight:700;color:var(--accent);
+    text-transform:uppercase;letter-spacing:.6px;margin:1.1rem 0 .5rem}
+
+  button.btn{border:0;border-radius:10px;padding:.6rem 1.1rem;font-size:.88rem;
+    font-weight:700;cursor:pointer;color:#fff;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));transition:.15s}
+  button.btn:hover{filter:brightness(1.1)}
+  button.btn.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--border2)}
+  button.btn:disabled{opacity:.5;cursor:not-allowed}
+
+  .savebar{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;margin-top:.5rem}
+  .savemsg{font-size:.82rem;font-weight:600}
+
+  /* Wiki */
+  .wiki h3{font-size:.95rem;margin:1.1rem 0 .4rem;color:var(--accent)}
+  .wiki h3:first-child{margin-top:0}
+  .wiki p{color:var(--text);margin-bottom:.5rem;font-size:.88rem}
+  .wiki ul{margin:.3rem 0 .7rem 1.2rem}
+  .wiki li{margin-bottom:.3rem;font-size:.86rem}
+  .wiki code{background:var(--bg2);border:1px solid var(--border);
+    padding:.08rem .35rem;border-radius:5px;font-size:.82rem;color:#9ecbff}
+  .wiki pre{background:var(--bg2);border:1px solid var(--border);border-radius:9px;
+    padding:.7rem .8rem;overflow-x:auto;font-size:.78rem;margin:.4rem 0 .8rem;color:#9ecbff}
+
+  /* Changelog */
+  .clog{position:relative;padding-left:1.2rem}
+  .clog::before{content:"";position:absolute;left:5px;top:4px;bottom:4px;width:2px;background:var(--border2)}
+  .clog .item{position:relative;margin-bottom:1.1rem}
+  .clog .item::before{content:"";position:absolute;left:-1.2rem;top:5px;width:11px;height:11px;
+    border-radius:50%;background:var(--accent);border:2px solid var(--bg)}
+  .clog .ver{font-size:.74rem;font-weight:700;color:var(--accent)}
+  .clog .date{font-size:.72rem;color:var(--faint);margin-left:.4rem}
+  .clog .title{font-size:.92rem;font-weight:700;margin:.15rem 0 .25rem}
+  .clog .body{font-size:.84rem;color:var(--muted)}
+
+  .toolbar{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.8rem;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <div class="logo">📈</div>
+      <div>
+        <h1>Indicator Bot</h1>
+        <div class="sub">TradingView → Binance Futures · Kontrol Paneli</div>
+      </div>
+    </div>
+    <div class="hdrright">
+      <div class="statuspill"><span class="dot" id="hdrDot"></span><span id="hdrText">bağlanıyor…</span></div>
+      <div class="userbox">
+        <span class="uname" id="hdrUser">—</span>
+        <button class="btn ghost sm" id="logoutBtn">Çıkış</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-page="genel" class="active">📊 Genel Bakış</button>
+    <button data-page="canli">⚡ Canlı İşlemler</button>
+    <button data-page="rapor">📈 Kâr Raporu</button>
+    <button data-page="ayarlar">⚙️ Ayarlar</button>
+    <button data-page="kullanicilar">👥 Kullanıcılar</button>
+    <button data-page="wiki">📖 Wiki</button>
+    <button data-page="changelog">📝 Changelog</button>
+  </nav>
+
+  <!-- ── GENEL BAKIŞ ─────────────────────────────────────────────────── -->
+  <section class="page active" id="page-genel">
+    <div class="card">
+      <h2>Sistem Durumu</h2>
+      <div class="hint" id="healthHint">—</div>
+      <div class="grid c3">
+        <div class="metric"><div class="label">Mod</div><div class="val sm neu" id="mMode">—</div></div>
+        <div class="metric"><div class="label">Binance Bağlantısı</div><div class="val sm" id="mBroker">—</div></div>
+        <div class="metric"><div class="label">İşlem Şalteri</div><div class="val sm" id="mTrading">—</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Özet</h2>
+      <div class="hint">Açık işlemler ve toplam performans</div>
+      <div class="grid c4">
+        <div class="metric"><div class="label">Açık İşlem</div><div class="val" id="mOpen">—</div></div>
+        <div class="metric"><div class="label">Toplam Kâr</div><div class="val sm" id="mTotalPnl">—</div></div>
+        <div class="metric"><div class="label">Kazanç Oranı</div><div class="val sm" id="mWinRate">—</div></div>
+        <div class="metric"><div class="label">Toplam İşlem</div><div class="val sm" id="mTrades">—</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── CANLI İŞLEMLER ──────────────────────────────────────────────── -->
+  <section class="page" id="page-canli">
+    <div class="card">
+      <div class="toolbar">
+        <div><h2>Açık Pozisyonlar</h2><div class="hint" id="canliHint">canlı güncelleniyor (5 sn)</div></div>
+        <button class="btn ghost" id="canliRefresh">↻ Yenile</button>
+      </div>
+      <div class="tablewrap">
+        <table id="openTable">
+          <thead><tr>
+            <th>Sembol</th><th>Yön</th><th>Giriş</th><th>Anlık</th><th>Miktar</th>
+            <th>PnL</th><th>Stop</th><th>TP</th><th>Açılış</th>
+          </tr></thead>
+          <tbody><tr><td colspan="9" class="empty">yükleniyor…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── KÂR RAPORU ──────────────────────────────────────────────────── -->
+  <section class="page" id="page-rapor">
+    <div class="card">
+      <h2>Kâr Özeti</h2>
+      <div class="hint">Kapalı işlemler üzerinden</div>
+      <div class="grid c4">
+        <div class="metric"><div class="label">Bugün (24s)</div><div class="val sm" id="rDay">—</div></div>
+        <div class="metric"><div class="label">Bu Hafta (7g)</div><div class="val sm" id="rWeek">—</div></div>
+        <div class="metric"><div class="label">Bu Ay (30g)</div><div class="val sm" id="rMonth">—</div></div>
+        <div class="metric"><div class="label">Toplam</div><div class="val sm" id="rTotal">—</div></div>
+      </div>
+      <div class="grid c3" style="margin-top:.8rem">
+        <div class="metric"><div class="label">Kazanan</div><div class="val sm pos" id="rWins">—</div></div>
+        <div class="metric"><div class="label">Kaybeden</div><div class="val sm neg" id="rLosses">—</div></div>
+        <div class="metric"><div class="label">Kazanç Oranı</div><div class="val sm" id="rWinRate">—</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <div><h2>İşlem Geçmişi</h2><div class="hint">son kapanan işlemler</div></div>
+        <button class="btn ghost" id="raporRefresh">↻ Yenile</button>
+      </div>
+      <div class="tablewrap">
+        <table id="histTable">
+          <thead><tr>
+            <th>Sembol</th><th>Yön</th><th>Giriş</th><th>Çıkış</th><th>Miktar</th>
+            <th>PnL</th><th>R</th><th>Sonuç</th><th>Kapanış</th>
+          </tr></thead>
+          <tbody><tr><td colspan="9" class="empty">yükleniyor…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── AYARLAR ─────────────────────────────────────────────────────── -->
+  <section class="page" id="page-ayarlar">
+    <div class="card">
+      <h2>Canlı Ayarlar</h2>
+      <div class="hint">Değişiklikler anında geçerli olur — bot yeniden başlatılmaz.</div>
+
+      <div class="subhead">Genel</div>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="s_trading_enabled"> İşlem Açık</label>
+        <label class="toggle"><input type="checkbox" id="s_allow_long"> LONG İzin</label>
+        <label class="toggle"><input type="checkbox" id="s_allow_short"> SHORT İzin</label>
+        <label class="toggle"><input type="checkbox" id="s_alerts_enabled"> Telegram Bildirim</label>
+        <label class="toggle"><input type="checkbox" id="s_ayni_yon_ekleme"> Aynı Yönde Ekle</label>
+      </div>
+      <div class="hint" style="margin:-.5rem 0 .5rem">"Aynı Yönde Ekle" açıkken: aynı sembolde aynı yönde ikinci sinyal gelirse pozisyona eklenir (miktar artar, stop/TP yeni sinyalle güncellenir). Kapalıyken ikinci sinyal atlanır.</div>
+
+      <div class="subhead">Risk & Pozisyon</div>
+      <div class="formgrid">
+        <div class="field"><label>Risk %</label><div class="desc">Pozisyon başına risk (bakiye %)</div>
+          <input type="number" id="s_default_risk_yuzde" step="0.5" min="0.01" max="100"></div>
+        <div class="field"><label>Kaldıraç (x)</label><div class="desc">Futures kaldıracı</div>
+          <input type="number" id="s_futures_leverage" step="1" min="1" max="125"></div>
+        <div class="field"><label>Varsayılan Stop %</label><div class="desc">Sinyalde stop yoksa</div>
+          <input type="number" id="s_default_stop_yuzde" step="0.1" min="0.01" max="99"></div>
+        <div class="field"><label>Varsayılan TP (R)</label><div class="desc">Sinyalde TP yoksa risk katı</div>
+          <input type="number" id="s_default_tp_r" step="0.1" min="0"></div>
+      </div>
+
+      <div class="subhead">Slippage Koruması</div>
+      <div class="formgrid">
+        <div class="field"><label>Kabul Eşiği %</label><div class="desc">Bu sapmaya kadar hemen al (1dk tabanı)</div>
+          <input type="number" id="s_slippage_accept_pct" step="0.1" min="0" max="5"></div>
+        <div class="field"><label>Maksimum %</label><div class="desc">Bu sapmanın üstünde işlemi atla</div>
+          <input type="number" id="s_slippage_max_pct" step="0.1" min="0" max="10"></div>
+        <div class="field"><label>Bekleme (sn)</label><div class="desc">Gir çizgisine dönmesi için bekle</div>
+          <input type="number" id="s_slippage_wait_seconds" step="1" min="0" max="60"></div>
+        <div class="field"><label>Min. Stop Mesafesi %</label><div class="desc">Stop girişe bu %'den yakınsa işlemi açma</div>
+          <input type="number" id="s_min_stop_mesafe_pct" step="0.1" min="0" max="10"></div>
+      </div>
+
+      <div class="subhead">Güvenlik</div>
+      <div class="field"><label>Yönetim Token'ı</label>
+        <div class="desc">Yalnızca .env'de WEBHOOK_TOKEN tanımlıysa kaydetmek için gerekir</div>
+        <input type="password" id="s_token" placeholder="••••••••"></div>
+
+      <div class="savebar">
+        <button class="btn" id="saveBtn">💾 Kaydet</button>
+        <span class="savemsg" id="saveMsg"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── KULLANICILAR ────────────────────────────────────────────────── -->
+  <section class="page" id="page-kullanicilar">
+    <div class="card">
+      <div class="toolbar">
+        <div><h2>Panel Kullanıcıları</h2><div class="hint">panele giriş yapabilen hesaplar</div></div>
+        <button class="btn ghost" id="usersRefresh">↻ Yenile</button>
+      </div>
+      <div class="tablewrap">
+        <table id="usersTable">
+          <thead><tr>
+            <th>Kullanıcı Adı</th><th>Oluşturulma</th><th>Oluşturan</th>
+          </tr></thead>
+          <tbody><tr><td colspan="3" class="empty">yükleniyor…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Yeni Kullanıcı Oluştur</h2>
+      <div class="hint">Kullanıcı adı en az 3 karakter (harf, rakam, nokta, alt çizgi). Şifre en az 6 karakter.</div>
+      <div class="formgrid">
+        <div class="field"><label>Kullanıcı Adı</label>
+          <input type="text" id="nu_username" autocomplete="off" placeholder="ör. yeni.kullanici"></div>
+        <div class="field"><label>Şifre</label>
+          <input type="password" id="nu_password" autocomplete="new-password" placeholder="••••••••"></div>
+      </div>
+      <div class="savebar">
+        <button class="btn" id="createUserBtn">➕ Oluştur</button>
+        <span class="savemsg" id="createUserMsg"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── WIKI ────────────────────────────────────────────────────────── -->
+  <section class="page" id="page-wiki">
+    <div class="card wiki" id="wikiBody"><!-- JS doldurur --></div>
+  </section>
+
+  <!-- ── CHANGELOG ───────────────────────────────────────────────────── -->
+  <section class="page" id="page-changelog">
+    <div class="card">
+      <div class="toolbar"><div><h2>Değişiklik Günlüğü</h2>
+        <div class="hint">botta yapılan tüm güncellemeler</div></div>
+        <button class="btn ghost" id="clogRefresh">↻ Yenile</button></div>
+      <div class="clog" id="clogBody"><div class="empty">yükleniyor…</div></div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+/* ── Yardımcılar ─────────────────────────────────────────────────────── */
+const $ = (id) => document.getElementById(id);
+const fmt = (n, d=2) => (n==null||isNaN(n)) ? "—" : Number(n).toLocaleString("tr-TR",{maximumFractionDigits:d,minimumFractionDigits:0});
+const usd = (n) => n==null ? "—" : (n>=0?"+":"") + fmt(n,2) + " $";
+const pnlCls = (n) => n==null ? "neu" : (n>0?"pos":(n<0?"neg":"neu"));
+const tstr = (s) => { if(!s) return "—"; try{ return new Date(s).toLocaleString("tr-TR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}); }catch{return s;} };
+
+async function getJSON(url){ try{ const r=await fetch(url); return await r.json(); }catch(e){ return {ok:false,error:String(e)}; } }
+
+/* ── Sekme yönetimi ──────────────────────────────────────────────────── */
+let activePage = "genel";
+$("tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if(!b) return;
+  document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
+  document.querySelectorAll(".page").forEach(x=>x.classList.remove("active"));
+  b.classList.add("active");
+  activePage = b.dataset.page;
+  $("page-"+activePage).classList.add("active");
+  loadForPage(activePage);
+});
+
+function loadForPage(p){
+  if(p==="genel"){ loadHealth(); loadSummary(); }
+  else if(p==="canli") loadPositions();
+  else if(p==="rapor") loadHistory();
+  else if(p==="ayarlar") loadSettings();
+  else if(p==="kullanicilar") loadUsers();
+  else if(p==="changelog") loadChangelog();
+}
+
+/* ── Sağlık / Genel bakış ────────────────────────────────────────────── */
+async function loadHealth(){
+  const d = await getJSON("/health");
+  const ready = d.broker_ready;
+  const mode = d.mode || "—";
+  let cls="down", txt="bağlantı yok";
+  if(d.mode==="binance_live" && ready){ cls="live"; txt="CANLI"; }
+  else if(d.mode && d.mode!=="binance_live"){ cls="dry"; txt="DRY-RUN"; }
+  $("hdrDot").className = "dot "+cls;
+  $("hdrText").textContent = txt;
+  $("mMode").textContent = mode==="binance_live"?"Canlı (Futures)":(mode||"—");
+  $("mBroker").innerHTML = ready ? '<span class="pos">✓ Bağlı</span>' : '<span class="neg">✗ Yok</span>';
+  $("healthHint").textContent = d.broker_detail ? ("durum: "+d.broker_detail) : "";
+}
+
+async function loadSummary(){
+  const pos = await getJSON("/api/positions");
+  const hist = await getJSON("/api/history?limit=1");
+  if(pos.ok) $("mOpen").textContent = (pos.positions||[]).length;
+  if(hist.ok && hist.summary){
+    const s = hist.summary;
+    const el=$("mTotalPnl"); el.textContent=usd(s.total_pnl); el.className="val sm "+pnlCls(s.total_pnl);
+    $("mWinRate").textContent = fmt(s.win_rate,1)+"%";
+    $("mTrades").textContent = s.total_trades ?? 0;
+  }
+  const st = await getJSON("/api/settings");
+  if(st.ok && st.settings){
+    const on = st.settings.trading_enabled;
+    $("mTrading").innerHTML = on ? '<span class="pos">Açık</span>' : '<span class="neg">Kapalı</span>';
+  }
+}
+
+/* ── Canlı pozisyonlar ───────────────────────────────────────────────── */
+async function loadPositions(){
+  const d = await getJSON("/api/positions");
+  const tb = $("openTable").querySelector("tbody");
+  if(!d.ok){ tb.innerHTML=`<tr><td colspan="9" class="empty">veri alınamadı</td></tr>`; return; }
+  const rows = d.positions||[];
+  if(!rows.length){ tb.innerHTML=`<tr><td colspan="9" class="empty">açık pozisyon yok</td></tr>`; return; }
+  tb.innerHTML = rows.map(p=>{
+    const sideB = `<span class="badge ${p.side==='LONG'?'long':'short'}">${p.side}</span>`;
+    const pnl = p.pnl_quote==null ? '<span class="neu">—</span>'
+      : `<span class="${pnlCls(p.pnl_quote)}">${usd(p.pnl_quote)}${p.pnl_pct!=null?` (${fmt(p.pnl_pct,2)}%)`:''}</span>`;
+    return `<tr><td><b>${p.symbol}</b></td><td>${sideB}</td><td>${fmt(p.entry,4)}</td>
+      <td>${p.current!=null?fmt(p.current,4):'—'}</td><td>${fmt(p.qty,4)}</td>
+      <td>${pnl}</td><td>${p.stop!=null?fmt(p.stop,4):'—'}</td>
+      <td>${p.tp!=null?fmt(p.tp,4):'—'}</td><td>${tstr(p.opened_at)}</td></tr>`;
+  }).join("");
+}
+
+/* ── Kâr raporu ──────────────────────────────────────────────────────── */
+async function loadHistory(){
+  const d = await getJSON("/api/history?limit=100");
+  if(d.ok && d.summary){
+    const s=d.summary;
+    const set=(id,v)=>{ const e=$(id); e.textContent=usd(v); e.className="val sm "+pnlCls(v); };
+    set("rDay",s.last_24h); set("rWeek",s.last_7d); set("rMonth",s.last_30d); set("rTotal",s.total_pnl);
+    $("rWins").textContent=s.wins??0; $("rLosses").textContent=s.losses??0;
+    $("rWinRate").textContent=fmt(s.win_rate,1)+"%";
+  }
+  const tb=$("histTable").querySelector("tbody");
+  const rows=(d.trades||[]);
+  if(!rows.length){ tb.innerHTML=`<tr><td colspan="9" class="empty">kapalı işlem yok</td></tr>`; return; }
+  tb.innerHTML = rows.map(t=>{
+    const sideB=`<span class="badge ${t.side==='LONG'?'long':'short'}">${t.side}</span>`;
+    let rb='<span class="badge man">?</span>';
+    const rs=(t.reason||t.status||"").toUpperCase();
+    if(rs.includes("TP")) rb='<span class="badge tp">TP</span>';
+    else if(rs.includes("SL")) rb='<span class="badge sl">SL</span>';
+    else if(rs) rb=`<span class="badge man">${rs.replace('CLOSED_','')}</span>`;
+    return `<tr><td><b>${t.symbol}</b></td><td>${sideB}</td><td>${fmt(t.entry,4)}</td>
+      <td>${t.exit!=null?fmt(t.exit,4):'—'}</td><td>${fmt(t.qty,4)}</td>
+      <td><span class="${pnlCls(t.pnl_quote)}">${usd(t.pnl_quote)}</span></td>
+      <td>${t.pnl_r!=null?fmt(t.pnl_r,2)+"R":'—'}</td><td>${rb}</td><td>${tstr(t.closed_at)}</td></tr>`;
+  }).join("");
+}
+
+/* ── Ayarlar ─────────────────────────────────────────────────────────── */
+const BOOLS=["trading_enabled","allow_long","allow_short","alerts_enabled","ayni_yon_ekleme"];
+const NUMS=["default_risk_yuzde","futures_leverage","default_stop_yuzde","default_tp_r",
+            "slippage_accept_pct","slippage_max_pct","slippage_wait_seconds","min_stop_mesafe_pct"];
+async function loadSettings(){
+  const d=await getJSON("/api/settings");
+  if(!d.ok||!d.settings) return;
+  const s=d.settings;
+  BOOLS.forEach(k=>{ if($("s_"+k)) $("s_"+k).checked=!!s[k]; });
+  NUMS.forEach(k=>{ if($("s_"+k) && s[k]!=null) $("s_"+k).value=s[k]; });
+}
+async function saveSettings(){
+  const body={};
+  BOOLS.forEach(k=>{ if($("s_"+k)) body[k]=$("s_"+k).checked; });
+  NUMS.forEach(k=>{ if($("s_"+k) && $("s_"+k).value!=="") body[k]=Number($("s_"+k).value); });
+  const tok=$("s_token").value.trim(); if(tok) body.token=tok;
+  const msg=$("saveMsg"); msg.textContent="kaydediliyor…"; msg.className="savemsg";
+  $("saveBtn").disabled=true;
+  try{
+    const r=await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(r.status===401){ msg.textContent="✗ token gerekli/yanlış"; msg.className="savemsg neg"; }
+    else if(d.ok){ msg.textContent="✓ kaydedildi"; msg.className="savemsg pos"; loadSettings(); }
+    else { msg.textContent="✗ "+(d.error||"hata"); msg.className="savemsg neg"; }
+  }catch(e){ msg.textContent="✗ "+e; msg.className="savemsg neg"; }
+  $("saveBtn").disabled=false;
+  setTimeout(()=>{msg.textContent="";},4000);
+}
+$("saveBtn").addEventListener("click", saveSettings);
+
+/* ── Kullanıcılar ────────────────────────────────────────────────────── */
+async function loadUsers(){
+  const d = await getJSON("/api/users");
+  const tb = $("usersTable").querySelector("tbody");
+  if(!d.ok){ tb.innerHTML=`<tr><td colspan="3" class="empty">veri alınamadı</td></tr>`; return; }
+  const rows = d.users||[];
+  if(!rows.length){ tb.innerHTML=`<tr><td colspan="3" class="empty">kullanıcı yok</td></tr>`; return; }
+  tb.innerHTML = rows.map(u=>`<tr>
+    <td><b>${(u.username||"").replace(/</g,"&lt;")}</b></td>
+    <td>${tstr(u.created_at)}</td>
+    <td>${(u.created_by||"—").replace(/</g,"&lt;")}</td></tr>`).join("");
+}
+async function createUser(){
+  const username = $("nu_username").value.trim();
+  const password = $("nu_password").value;
+  const msg = $("createUserMsg");
+  msg.textContent="oluşturuluyor…"; msg.className="savemsg";
+  $("createUserBtn").disabled=true;
+  try{
+    const r = await fetch("/api/users",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username, password})});
+    const d = await r.json().catch(()=>({}));
+    if(d.ok){
+      msg.textContent="✓ kullanıcı oluşturuldu"; msg.className="savemsg pos";
+      $("nu_username").value=""; $("nu_password").value="";
+      loadUsers();
+    }else{
+      msg.textContent="✗ "+(d.error||"hata"); msg.className="savemsg neg";
+    }
+  }catch(e){ msg.textContent="✗ "+e; msg.className="savemsg neg"; }
+  $("createUserBtn").disabled=false;
+  setTimeout(()=>{msg.textContent="";},4000);
+}
+$("createUserBtn").addEventListener("click", createUser);
+$("usersRefresh").addEventListener("click", loadUsers);
+
+/* ── Çıkış (logout) ──────────────────────────────────────────────────── */
+$("logoutBtn").addEventListener("click", async ()=>{
+  try{ await fetch("/logout",{method:"POST"}); }catch(e){}
+  window.location = "/login";
+});
+
+/* ── Changelog ───────────────────────────────────────────────────────── */
+async function loadChangelog(){
+  const d=await getJSON("/api/changelog");
+  const el=$("clogBody");
+  const rows=(d.entries||[]);
+  if(!rows.length){ el.innerHTML='<div class="empty">kayıt yok</div>'; return; }
+  el.innerHTML = rows.map(e=>`<div class="item">
+    <span class="ver">${e.version||""}</span><span class="date">${e.date||""}</span>
+    <div class="title">${(e.title||"").replace(/</g,"&lt;")}</div>
+    <div class="body">${(e.body||"").replace(/</g,"&lt;")}</div></div>`).join("");
+}
+
+/* ── Wiki (statik) ───────────────────────────────────────────────────── */
+$("wikiBody").innerHTML = `
+  <h3>Bot Nedir?</h3>
+  <p>TradingView'deki "Mesdicator" indikatöründen gelen LONG/SHORT alarmlarını Binance USDⓈ-M Futures'ta otomatik işleme çevirir. Her işlem indikatörün kendi giriş, stop ve TP seviyeleriyle, panelden ayarlanan risk yüzdesi ve kaldıraçla açılır.</p>
+
+  <h3>İşlem Açılışında 5 Koruma Katmanı</h3>
+  <p>Sinyal geldiğinde sırayla şu kontrollerden geçer:</p>
+  <ul>
+    <li><b>1· Mum-süpürme:</b> Sinyal mumu çok büyükse ve TP/SL'yi süpürdüyse (fiyat zaten oraya değdiyse) işlem atlanır — likidite toplanmış, amaç kalmamıştır.</li>
+    <li><b>2· Slippage:</b> Gerçek fiyat indikatörün giriş çizgisinden çok saparsa işlem açılmaz. Orta sapmada birkaç saniye gir çizgisine dönmesi beklenir.</li>
+    <li><b>3· Reverse / tek pozisyon:</b> Aynı yönde sinyal gelirse dokunulmaz; ters yön gelirse eski pozisyon kapatılıp yeni açılır.</li>
+    <li><b>4· Risk boyutlama:</b> Pozisyon = bakiye × risk% / stop mesafesi. Min işlem boyutu ve marj sığması kontrol edilir.</li>
+    <li><b>5· Koruma garantisi:</b> Stop kurulamazsa pozisyon hiç açılmaz/kapatılır. Korumasız pozisyon asla kalmaz.</li>
+  </ul>
+
+  <h3>Slippage Eşikleri (zaman dilimine göre)</h3>
+  <p>Büyük mumda fiyat daha çok oynadığı için tolerans yüksektir:</p>
+  <ul>
+    <li>1 dk → %0.4 · 5–30 dk → %0.5 · 45 dk–1 sa → %0.6 · 2–4 sa → %0.7 · günlük → %0.8</li>
+    <li>Bu taban değeri ve maksimum/bekleme süresi <b>Ayarlar</b> sekmesinden değiştirilebilir.</li>
+  </ul>
+
+  <h3>Alarm Mesajı Formatı</h3>
+  <p>TradingView alarmında <b>Mesaj</b> alanına şunu yapıştır (sembolü ve LONG/SHORT'u değiştir):</p>
+  <pre>{"islem":"LONG","sembol":"BTCUSDT","timeframe":"{{interval}}",
+ "entry":{{plot("Optimal Simulation Entrance")}},
+ "stop_loss":{{plot("Invalidation")}},
+ "take_profit":{{plot("Optimal Gain")}},
+ "candle_high":{{high}},"candle_low":{{low}},
+ "token":"WEBHOOK_TOKEN"}</pre>
+  <ul>
+    <li><b>Tetikleme:</b> "Çubuk Kapanışında Bir Kez" (sürekli aktif kalır + repaint olmaz).</li>
+    <li><b>Webhook URL:</b> ngrok adresin + <code>/webhook</code></li>
+  </ul>
+
+  <h3>Ayarlanabilir Parametreler</h3>
+  <ul>
+    <li><b>Risk %:</b> Her pozisyonun bakiyeye göre risk oranı.</li>
+    <li><b>Kaldıraç:</b> Futures kaldıracı (pozisyonun cüzdana sığmasını sağlar; risk'ten bağımsız).</li>
+    <li><b>LONG/SHORT izin:</b> Tek yönü kapatmak için.</li>
+    <li><b>İşlem şalteri:</b> Tüm işlemleri durdurmak için ana kapı.</li>
+    <li><b>Telegram bildirim:</b> İşlem/uyarı mesajları açık/kapalı.</li>
+  </ul>`;
+
+/* ── Kimlik doğrulama nöbetçisi ──────────────────────────────────────── */
+/* İlk iş: giriş yapılmış mı? Yapılmamışsa panel görünmeden /login'e git. */
+async function guardAuth(){
+  const d = await getJSON("/api/me");
+  if(!d.ok){ window.location = "/login"; return false; }
+  $("hdrUser").textContent = d.username || "kullanıcı";
+  return true;
+}
+
+/* ── Açılış + canlı yenileme ─────────────────────────────────────────── */
+(async ()=>{
+  const ok = await guardAuth();
+  if(!ok) return;         // Yönlendiriliyoruz; panel yüklenmesin.
+  loadHealth(); loadSummary();
+})();
+setInterval(()=>{
+  if(activePage==="canli") loadPositions();
+  else if(activePage==="genel"){ loadHealth(); loadSummary(); }
+}, 5000);
+$("canliRefresh").addEventListener("click", loadPositions);
+$("raporRefresh").addEventListener("click", loadHistory);
+$("clogRefresh").addEventListener("click", loadChangelog);
+</script>
+</body>
+</html>
