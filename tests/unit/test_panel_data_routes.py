@@ -46,6 +46,7 @@ def _insert_closed(
     status: str,
     opened_at: str,
     closed_at: str,
+    broker: str = "binance",
 ) -> None:
     """Doğrudan kapalı pozisyon satırı ekler — closed_at'i tam kontrol için ham INSERT."""
     with conn:
@@ -61,12 +62,13 @@ def _insert_closed(
                 signal_id, opened_at, symbol_binance, side, timeframe, strategy,
                 entry_order_id, entry_price, executed_qty,
                 stop_price, tp_price, tp_order_id, sl_order_id,
-                status, closed_at, close_price, close_reason, pnl_quote, pnl_r
+                status, closed_at, close_price, close_reason, pnl_quote, pnl_r,
+                broker
             ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL,
-                      ?, ?, ?, ?, ?, ?)
+                      ?, ?, ?, ?, ?, ?, ?)
             """,
             (signal_id, opened_at, symbol, side, entry, qty,
-             status, closed_at, close, reason, pnl_quote, pnl_r),
+             status, closed_at, close, reason, pnl_quote, pnl_r, broker),
         )
 
 
@@ -130,6 +132,15 @@ class TestPnlSummaryAndClosed:
         assert closed[0]["status"] == "CLOSED_TP"
         # Limit uygulanıyor mu?
         assert len(position_repo.list_closed(limit=1)) == 1
+        # Sayfalama ve başlangıç tarihi aynı filtre kümesini kullanır.
+        since = _iso(now - timedelta(days=10))
+        assert position_repo.count_closed(closed_since=since) == 2
+        page_2 = position_repo.list_closed(
+            limit=1, offset=1, closed_since=since
+        )
+        assert len(page_2) == 1
+        assert page_2[0]["symbol"] == "ETHUSDT"
+        assert position_repo.pnl_summary(closed_since=since)["total_pnl"] == pytest.approx(10.0)
 
     def test_empty_summary_is_zero(self, repo):
         """Hiç kapalı işlem yoksa tüm değerler 0; win_rate 0.0 (payda koruması)."""
@@ -141,6 +152,32 @@ class TestPnlSummaryAndClosed:
         assert summary["total_trades"] == 0
         assert summary["win_rate"] == 0.0
         assert position_repo.list_closed() == []
+
+    def test_summary_by_broker(self, repo):
+        position_repo, f = repo
+        conn = f.get()
+        now = datetime.now(timezone.utc)
+        _insert_closed(
+            conn, symbol="BTCUSDT", side="LONG", entry=100.0, close=110.0, qty=1.0,
+            pnl_quote=10.0, pnl_r=1.0, reason="TP", status="CLOSED_TP",
+            opened_at=_iso(now - timedelta(hours=2)),
+            closed_at=_iso(now - timedelta(hours=1)),
+            broker="binance",
+        )
+        _insert_closed(
+            conn, symbol="DOGEUSDT", side="LONG", entry=0.1, close=0.11, qty=100.0,
+            pnl_quote=1.0, pnl_r=0.5, reason="TP", status="CLOSED_TP",
+            opened_at=_iso(now - timedelta(hours=2)),
+            closed_at=_iso(now - timedelta(hours=1)),
+            broker="fund",
+        )
+        assert position_repo.pnl_summary(broker="binance")["total_pnl"] == pytest.approx(10.0)
+        assert position_repo.pnl_summary(broker="fund")["total_pnl"] == pytest.approx(1.0)
+        assert position_repo.pnl_summary()["total_pnl"] == pytest.approx(11.0)
+        fund_closed = position_repo.list_closed(limit=10, broker="fund")
+        assert len(fund_closed) == 1
+        assert fund_closed[0]["broker"] == "fund"
+        assert fund_closed[0]["symbol"] == "DOGEUSDT"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -188,6 +225,11 @@ class TestEndpoints:
                     "wins", "losses", "total_trades", "win_rate"):
             assert key in s
         assert isinstance(data["trades"], list)
+        assert data["pagination"]["page"] == 1
+        assert data["pagination"]["per_page"] == 50
+        assert "summary_by_broker" in data
+        assert "binance" in data["summary_by_broker"]
+        assert "fund" in data["summary_by_broker"]
 
     def test_changelog_missing_file_returns_empty(self, safe_settings, tmp_path, monkeypatch):
         """changelog.json yoksa hata değil, boş liste dönmeli."""
@@ -219,3 +261,81 @@ class TestEndpoints:
         assert data["ok"] is True
         assert len(data["entries"]) == 1
         assert data["entries"][0]["version"] == "Faz 24"
+
+
+class TestManualCloseAndR:
+    """Faz 32: anlık R / beklenen kazanç + panel manuel kapatma."""
+
+    def test_positions_include_r_fields(self, safe_settings, tmp_path):
+        db = str(tmp_path / "r.db")
+        app = create_app(replace(safe_settings, db_path=db))
+        # create_app sonrası aynı DB'ye açık pozisyon yaz.
+        from indicator_bot.infrastructure.persistence.connection import DbConnectionFactory
+        from indicator_bot.infrastructure.persistence.position_repo import SqlitePositionRepository
+        from indicator_bot.infrastructure.persistence.signal_repo import SqliteSignalRepository
+        from indicator_bot.domain.signal import parse_signal_from_webhook_dict
+
+        f = DbConnectionFactory(db)
+        f.get()
+        sig = SqliteSignalRepository(f)
+        pos = SqlitePositionRepository(f)
+        sid = sig.save_received(
+            received_at_iso="2026-07-10T00:00:00+00:00",
+            signal=parse_signal_from_webhook_dict(
+                {"islem": "LONG", "sembol": "BTCUSDT", "stop_yuzde": 1}
+            ),
+            raw_payload=None, accepted=True, rejection_reason=None, mode="dry_run",
+        )
+        pos.save_opened(
+            signal_id=sid, opened_at_iso="2026-07-10T00:00:00+00:00",
+            symbol_binance="BTCUSDT", side="LONG", timeframe="15", strategy=None,
+            entry_order_id=1, entry_price=100.0, executed_qty=1.0,
+            stop_price=99.0, tp_price=102.0, tp_order_id=2, sl_order_id=3,
+            planned_r=2.0,
+        )
+        # Fiyat fetcher yok → pnl_r None olabilir; planned_r + expected dolu olmalı.
+        # expected = planned_r * |entry-stop| * qty = 2 * 1 * 1 = 2
+        cl = _authed_client(app)
+        # Not: create_app kendi DB factory'sini açtı; aynı path'i paylaşır.
+        resp = cl.get("/api/positions")
+        assert resp.status_code == 200
+        rows = resp.get_json()["positions"]
+        assert len(rows) >= 1
+        row = next(r for r in rows if r["symbol"] == "BTCUSDT")
+        assert row["planned_r"] == pytest.approx(2.0)
+        assert row["expected_pnl_quote"] == pytest.approx(2.0)
+
+    def test_manual_close_dry_run(self, safe_settings, tmp_path):
+        db = str(tmp_path / "close.db")
+        app = create_app(replace(safe_settings, db_path=db))
+        from indicator_bot.infrastructure.persistence.connection import DbConnectionFactory
+        from indicator_bot.infrastructure.persistence.position_repo import SqlitePositionRepository
+        from indicator_bot.infrastructure.persistence.signal_repo import SqliteSignalRepository
+        from indicator_bot.domain.signal import parse_signal_from_webhook_dict
+
+        f = DbConnectionFactory(db)
+        f.get()
+        sig = SqliteSignalRepository(f)
+        pos = SqlitePositionRepository(f)
+        sid = sig.save_received(
+            received_at_iso="2026-07-10T00:00:00+00:00",
+            signal=parse_signal_from_webhook_dict(
+                {"islem": "LONG", "sembol": "ETHUSDT", "stop_yuzde": 1}
+            ),
+            raw_payload=None, accepted=True, rejection_reason=None, mode="dry_run",
+        )
+        pid = pos.save_opened(
+            signal_id=sid, opened_at_iso="2026-07-10T00:00:00+00:00",
+            symbol_binance="ETHUSDT", side="LONG", timeframe=None, strategy=None,
+            entry_order_id=1, entry_price=50.0, executed_qty=2.0,
+            stop_price=49.0, tp_price=52.0, tp_order_id=2, sl_order_id=3,
+        )
+        cl = _authed_client(app)
+        resp = cl.post(f"/api/positions/{pid}/close")
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["ok"] is True
+        assert body["close_reason"] == "MANUAL"
+        # Artık açık listede olmamalı.
+        assert pos.get_active_by_id(pid) is None
+        assert cl.get("/api/positions").get_json()["positions"] == []

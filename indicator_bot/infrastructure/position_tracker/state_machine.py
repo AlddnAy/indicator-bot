@@ -97,14 +97,17 @@ def evaluate(
         if _is_within_threshold(now_price, pos.stop_price, approach_threshold_pct):
             return "approaching_sl"
 
-    # TP yakınlığı.
+    # TP yakınlığı — yalnızca hedefe DOĞRU yaklaşırken (geçmiş TP'de spam yok).
     if pos.tp_price is not None and pos.tp_price > 0:
-        if pos.side == Side.LONG and now_price >= pos.tp_price:
-            return "approaching_tp"
-        if pos.side == Side.SHORT and now_price <= pos.tp_price:
-            return "approaching_tp"
-
-        if _is_within_threshold(now_price, pos.tp_price, approach_threshold_pct):
+        tp = float(pos.tp_price)
+        if pos.side == Side.LONG:
+            if now_price < tp and _is_within_threshold(
+                now_price, tp, approach_threshold_pct
+            ):
+                return "approaching_tp"
+        elif now_price > tp and _is_within_threshold(
+            now_price, tp, approach_threshold_pct
+        ):
             return "approaching_tp"
 
     return None

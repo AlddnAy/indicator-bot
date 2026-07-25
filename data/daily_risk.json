@@ -1,0 +1,9 @@
+{
+  "fund": {
+    "utc_day": "2026-07-10",
+    "consecutive_sl": 0,
+    "daily_pnl_r": 0.0,
+    "blocked": false,
+    "blocked_reason": null
+  }
+}

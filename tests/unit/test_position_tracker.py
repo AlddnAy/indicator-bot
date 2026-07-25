@@ -74,6 +74,7 @@ def _base_settings(**overrides) -> Settings:
         position_tracker_interval_seconds=15,
         approach_threshold_pct=0.5,
         alert_cooldown_minutes=30,
+        alert_startup_grace_minutes=0,
         telegram_bot_token=None,  # bilinçli kapalı → notifier çağrılmasın
         telegram_chat_id=None,
     )
@@ -104,6 +105,41 @@ class TestCooldown:
         """Bozuk format → güvenlik için False (uyarı geçer)."""
         now = datetime.now(timezone.utc)
         assert _is_cooldown_active("not-a-date", 30, now) is False
+
+
+class TestStartupGrace:
+    def test_grace_suppresses_proximity_alert(self, db_setup):
+        factory, repo, pid = db_setup
+        tracker = PositionTracker(
+            _base_settings(alert_startup_grace_minutes=10),
+            repo,
+            price_fetcher=lambda base, syms: {"BTCUSDT": 99.3},
+            notifier=lambda **kw: True,
+        )
+        tracker.start()
+        tracker._tick()
+        rows = factory.get().execute(
+            "SELECT kind FROM position_events WHERE position_id=? AND kind='approaching_sl'",
+            (pid,),
+        ).fetchall()
+        assert len(rows) == 0
+
+    def test_grace_expired_allows_proximity_alert(self, db_setup):
+        factory, repo, pid = db_setup
+        tracker = PositionTracker(
+            _base_settings(alert_startup_grace_minutes=10),
+            repo,
+            price_fetcher=lambda base, syms: {"BTCUSDT": 99.3},
+            notifier=lambda **kw: True,
+        )
+        tracker.start()
+        tracker._tracker_started_at = datetime.now(timezone.utc) - timedelta(minutes=11)
+        tracker._tick()
+        rows = factory.get().execute(
+            "SELECT kind FROM position_events WHERE position_id=? AND kind='approaching_sl'",
+            (pid,),
+        ).fetchall()
+        assert len(rows) == 1
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -147,7 +183,7 @@ class TestTrackerTick:
         assert len(rows) == 1
 
     def test_cooldown_prevents_duplicate_event(self, db_setup):
-        """Aynı tick'i iki kez çalıştırınca cooldown sayesinde tek event."""
+        """Aynı tick'i iki kez çalıştırınca bölge-giriş mantığı tek event."""
         factory, repo, pid = db_setup
         tracker = PositionTracker(
             _base_settings(alert_cooldown_minutes=30), repo,
@@ -155,12 +191,12 @@ class TestTrackerTick:
             notifier=lambda **kw: True,
         )
         tracker._tick()
-        tracker._tick()  # cooldown içinde → bu tetiklenmeyecek
+        tracker._tick()  # hâlâ SL bölgesinde → ikinci uyarı yok
         rows = factory.get().execute(
             "SELECT id FROM position_events WHERE position_id=? AND kind='approaching_sl'",
             (pid,),
         ).fetchall()
-        assert len(rows) == 1, "Cooldown'da ikinci uyarı kayda geçmemeli"
+        assert len(rows) == 1, "Bölgede kalırken ikinci approaching_sl gitmemeli"
 
     def test_safe_zone_no_event(self, db_setup):
         """Fiyat güvenli bölgede → event yazılmaz."""
@@ -692,3 +728,103 @@ class TestProtectionGuard:
             "SELECT tp_order_id FROM positions WHERE id=?", (pid,)
         ).fetchone()
         assert row["tp_order_id"] is None
+
+
+class TestFundRemoteClosure:
+    def test_fund_remote_closes_at_one_pct_tp(self, db_setup):
+        factory, repo, pid = db_setup
+        conn = factory.get()
+        conn.execute(
+            "UPDATE positions SET broker='fund', stop_price=NULL, tp_price=NULL, "
+            "entry_price=5.376, executed_qty=812.66, side='LONG', symbol_binance='INJUSDT' "
+            "WHERE id=?",
+            (pid,),
+        )
+        conn.commit()
+        s = _base_settings(breakout_mode="remote")
+        tracker = PositionTracker(
+            s,
+            repo,
+            price_fetcher=lambda base, syms: {"INJUSDT": 5.430},
+            notifier=lambda **kw: True,
+        )
+        tracker._tick()
+        row = conn.execute(
+            "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
+        ).fetchone()
+        assert row["status"] == "CLOSED_TP"
+        assert row["close_reason"] == "TP"
+
+    def test_fund_remote_closes_at_one_pct_sl(self, db_setup):
+        factory, repo, pid = db_setup
+        conn = factory.get()
+        conn.execute(
+            "UPDATE positions SET broker='fund', stop_price=NULL, tp_price=NULL, "
+            "entry_price=1.1096, executed_qty=4009, side='LONG', symbol_binance='XRPUSDT' "
+            "WHERE id=?",
+            (pid,),
+        )
+        conn.commit()
+        s = _base_settings(breakout_mode="remote")
+        tracker = PositionTracker(
+            s,
+            repo,
+            price_fetcher=lambda base, syms: {"XRPUSDT": 1.098},
+            notifier=lambda **kw: True,
+        )
+        tracker._tick()
+        row = conn.execute(
+            "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
+        ).fetchone()
+        assert row["status"] == "CLOSED_SL"
+        assert row["close_reason"] == "SL"
+
+
+class TestFundRemoteClosure:
+    def test_fund_remote_closes_at_one_pct_tp(self, db_setup):
+        factory, repo, pid = db_setup
+        conn = factory.get()
+        conn.execute(
+            "UPDATE positions SET broker='fund', stop_price=NULL, tp_price=NULL, "
+            "entry_price=5.376, executed_qty=812.66, side='LONG', symbol_binance='INJUSDT' "
+            "WHERE id=?",
+            (pid,),
+        )
+        conn.commit()
+        s = _base_settings(breakout_mode="remote")
+        tracker = PositionTracker(
+            s,
+            repo,
+            price_fetcher=lambda base, syms: {"INJUSDT": 5.430},
+            notifier=lambda **kw: True,
+        )
+        tracker._tick()
+        row = conn.execute(
+            "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
+        ).fetchone()
+        assert row["status"] == "CLOSED_TP"
+        assert row["close_reason"] == "TP"
+
+    def test_fund_remote_closes_at_one_pct_sl(self, db_setup):
+        factory, repo, pid = db_setup
+        conn = factory.get()
+        conn.execute(
+            "UPDATE positions SET broker='fund', stop_price=NULL, tp_price=NULL, "
+            "entry_price=1.1096, executed_qty=4009, side='LONG', symbol_binance='XRPUSDT' "
+            "WHERE id=?",
+            (pid,),
+        )
+        conn.commit()
+        s = _base_settings(breakout_mode="remote")
+        tracker = PositionTracker(
+            s,
+            repo,
+            price_fetcher=lambda base, syms: {"XRPUSDT": 1.098},
+            notifier=lambda **kw: True,
+        )
+        tracker._tick()
+        row = conn.execute(
+            "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
+        ).fetchone()
+        assert row["status"] == "CLOSED_SL"
+        assert row["close_reason"] == "SL"

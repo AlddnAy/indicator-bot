@@ -29,7 +29,7 @@ class TestOpenMessage:
             entry_price=62800, stop_price=62400, tp_price=63500,
         )
         msg = _format_trade_open_message(_sig(), r)
-        assert "🟢 LONG BTCUSDT açıldı" in msg
+        assert "🟢 [BINANCE] LONG BTCUSDT açıldı" in msg
         assert "Stop 62400" in msg and "TP 63500" in msg
 
     def test_protection_warning_shown(self):

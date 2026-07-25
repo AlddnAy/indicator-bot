@@ -143,6 +143,10 @@ class OrderExecutionResult:
         skipped: bool = False,
         reversed_from: str | None = None,
         added_to_existing: bool = False,
+        pending: bool = False,
+        entry_mode: str | None = None,
+        planned_r: float | None = None,
+        limit_expires_at: str | None = None,
     ) -> None:
         self.ok = ok
         self.error = error
@@ -166,6 +170,14 @@ class OrderExecutionResult:
         # added_to_existing: aynı yönde açık pozisyon vardı, üstüne EKLENDİ (pyramiding).
         #   Miktar arttı, stop/TP yeni sinyalle güncellendi. Bildirim farklı ("➕ eklendi").
         self.added_to_existing = added_to_existing
+        # pending: LIMIT emir borsada bekliyor; TP/SL henüz kurulmadı (Faz 31).
+        self.pending = pending
+        # entry_mode: "market" | "limit" — giriş tipi (panel/rapor için).
+        self.entry_mode = entry_mode
+        # planned_r: hedef R (TP mesafesi / 1R stop mesafesi).
+        self.planned_r = planned_r
+        # limit_expires_at: GTD limit emrin UTC bitiş zamanı (ISO-8601).
+        self.limit_expires_at = limit_expires_at
 
     def as_dict(self) -> dict:
         """JSON yanıtına merge etmek için sözlüğe çevirir.
@@ -213,6 +225,11 @@ class OpenPositionRow:
     tp_order_id: int | None
     sl_order_id: int | None
     opened_at: str                  # ISO-8601 UTC
+    broker: str = "binance"
+    status: str = "OPEN"
+    planned_r: float | None = None
+    limit_expires_at: str | None = None
+    entry_order_id: int | None = None
 
 
 class SignalRepositoryPort(Protocol):
@@ -233,6 +250,7 @@ class SignalRepositoryPort(Protocol):
         accepted: bool,
         rejection_reason: str | None,
         mode: str | None,
+        broker: str = "binance",
     ) -> int:
         """Yeni sinyal kaydı; INSERT sonrası id döner."""
         ...
@@ -269,12 +287,40 @@ class PositionRepositoryPort(Protocol):
         tp_price: float | None,
         tp_order_id: int | None,
         sl_order_id: int | None,
+        broker: str = "binance",
+        status: str = "OPEN",
+        planned_r: float | None = None,
+        limit_expires_at: str | None = None,
     ) -> int:
         """Yeni açılan pozisyon; id döner."""
         ...
 
     def list_open(self) -> list[OpenPositionRow]:
-        """Status='OPEN' tüm pozisyonlar — tracker thread'i bunu döngüde okur."""
+        """Status='OPEN' tüm pozisyonlar — tracker thread'i bunu periyodik okur."""
+        ...
+
+    def list_pending(self) -> list[OpenPositionRow]:
+        """Status='PENDING' limit emir bekleyen pozisyonlar (Faz 31)."""
+        ...
+
+    def count_active_by_broker(self, broker: str) -> int:
+        """OPEN + PENDING pozisyon sayısı (fon max-2 kontrolü için)."""
+        ...
+
+    def activate_pending(
+        self,
+        position_id: int,
+        *,
+        entry_price: float,
+        executed_qty: float,
+        tp_order_id: int | None = None,
+        sl_order_id: int | None = None,
+    ) -> None:
+        """PENDING → OPEN; limit dolum sonrası tracker çağırır."""
+        ...
+
+    def get_active_by_id(self, position_id: int) -> OpenPositionRow | None:
+        """OPEN veya PENDING pozisyon; yoksa None (panel manuel kapatma)."""
         ...
 
     def close_open_by_symbol(
@@ -283,8 +329,14 @@ class PositionRepositoryPort(Protocol):
         *,
         closed_at_iso: str,
         close_reason: str,
+        broker: str | None = None,
     ) -> int:
-        """Bir sembolün tüm açık pozisyonlarını kapat (reverse için). Kapatılan sayı döner."""
+        """
+        Sembolün açık/pending pozisyonlarını kapat (reverse için).
+
+        broker verilirse yalnızca o broker'ın satırları kapanır (Faz 32 —
+        Binance reverse fon kaydını silmesin).
+        """
         ...
 
     def close(

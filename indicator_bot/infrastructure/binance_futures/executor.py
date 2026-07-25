@@ -241,74 +241,122 @@ class BinanceFuturesOrderExecutor:
             return None
 
     # ─────────────────────────────────────────────────────────────────────────
-    # Slippage koruması (hibrit): kabul / bekle / atla
+    # Giriş kararı: MARKET (≤%0.1 sapma) veya LIMIT (> %0.1 sapma) — Faz 31
     # ─────────────────────────────────────────────────────────────────────────
     @staticmethod
     def _accept_pct_for_timeframe(timeframe: str | None, default: float) -> float:
         """
-        Slippage kabul eşiğini ZAMAN DİLİMİNE göre seç. Büyük mumda fiyat daha çok
-        oynar → tolerans daha yüksek. TradingView {{interval}}: '1','5','45','60','D'...
-            1dk→0.4, 5-15dk→0.5, 45dk-1sa→0.6, 2-4sa→0.7, günlük→0.8
-        Tanınmayan dilimde 'default' (Settings.slippage_accept_pct).
+        Faz 31: Kabul eşiği artık zaman dilimine göre YÜKSELMİYOR.
+        Panel/runtime'daki slippage_accept_pct (varsayılan %0.1) her TF için geçerli.
+        (Eski tablo kaldırıldı — büyük TF'de %0.4 market girişi R'yi bozuyordu.)
         """
-        tf = (timeframe or "").strip().lower()
-        table = {
-            "1": 0.4, "1m": 0.4,
-            "3": 0.5, "5": 0.5, "15": 0.5, "30": 0.5,
-            "3m": 0.5, "5m": 0.5, "15m": 0.5, "30m": 0.5,
-            "45": 0.6, "60": 0.6, "45m": 0.6, "1h": 0.6, "60m": 0.6,
-            "120": 0.7, "240": 0.7, "2h": 0.7, "4h": 0.7,
-            "d": 0.8, "1d": 0.8, "1day": 0.8, "day": 0.8,
-        }
-        return table.get(tf, default)
+        return float(default)
 
-    def _slippage_gate(
-        self, symbol: str, indicator_entry: float, timeframe: str | None = None
-    ) -> tuple[bool, str]:
+    def _entry_decision(
+        self, symbol: str, indicator_entry: float | None, timeframe: str | None = None
+    ) -> tuple[str, str]:
         """
-        Gerçek piyasa fiyatı indikatörün giriş çizgisinden ne kadar saptı?
-            - sapma ≤ accept_pct           → (True, "")  hemen al
-            - accept_pct < sapma ≤ max_pct → gir çizgisine dönmesi için bekle;
-                                             dönerse (True), dönmezse (False, sebep)
-            - sapma > max_pct              → (False, sebep)  çok kaçmış, atla
-        accept_pct zaman dilimine göre seçilir (1dk dar, saatlik geniş).
-        indicator_entry geçersiz/0 ise kontrol atlanır (True).
+        Giriş tipi seç: market | limit | skip.
+
+        Kurallar (Faz 31):
+            - entry yok → market (slippage kontrolü yapılamaz)
+            - sapma ≤ accept_pct (%0.1) → market (mutlak stop sabit, qty ile R korunur)
+            - sapma > accept_pct → webhook entry fiyatına LIMIT emir
+            - sapma > max_pct ve limit mümkün değilse → skip (çok uç sapma)
         """
-        if not indicator_entry or indicator_entry <= 0:
-            return True, ""
-        # Eşikleri panelden (runtime) oku; yoksa .env Settings'ten.
+        if indicator_entry is None or indicator_entry <= 0:
+            return "market", ""
+
         base_accept = self._slip_cfg("slippage_accept_pct", self._settings.slippage_accept_pct)
         max_setting = self._slip_cfg("slippage_max_pct", self._settings.slippage_max_pct)
-        wait_setting = self._slip_cfg("slippage_wait_seconds", self._settings.slippage_wait_seconds)
-
         accept_pct = self._accept_pct_for_timeframe(timeframe, base_accept)
         accept = max(accept_pct, 0.0) / 100.0
         maxp = max(max_setting, accept_pct) / 100.0
 
         px = self._last_price(symbol)
         if px is None:
-            return False, "anlık fiyat alınamadı"
+            return "skip", "anlık fiyat alınamadı"
+
         dev = abs(px - indicator_entry) / indicator_entry
         if dev <= accept:
-            return True, ""
+            return "market", ""
         if dev > maxp:
-            return False, (f"slippage %{dev*100:.2f} > max %{maxp*100:.1f} "
-                           f"(giriş {indicator_entry:g}, fiyat {px:g}) — atlandı")
+            return "skip", (
+                f"slippage %{dev*100:.2f} > max %{maxp*100:.1f} "
+                f"(giriş {indicator_entry:g}, fiyat {px:g}) — atlandı"
+            )
+        # Sapma > %0.1 ama max altında → LIMIT emir (giriş çizgisine)
+        return "limit", (
+            f"slippage %{dev*100:.2f} > %{accept*100:.1f} → "
+            f"limit emir @{indicator_entry:g}"
+        )
 
-        # accept < sapma ≤ max: gir çizgisine dönmesini bekle (saniyede bir kontrol).
-        wait = int(wait_setting)
-        while wait > 0:
-            time.sleep(1)
-            wait -= 1
-            px = self._last_price(symbol)
-            if px is None:
-                continue
-            dev = abs(px - indicator_entry) / indicator_entry
-            if dev <= accept:
-                logger.info("Slippage: fiyat gir çizgisine döndü (%s) → alınıyor.", symbol)
-                return True, ""
-        return False, (f"slippage %{dev*100:.2f}, {int(wait_setting)}s "
-                       f"içinde gir çizgisine ({indicator_entry:g}) dönmedi — atlandı")
+    @staticmethod
+    def _timeframe_wait_seconds(timeframe: str | None) -> int:
+        """
+        Limit emir GTD (Binance goodTillDate) bekleme süresi — kullanıcı tablosu.
+
+        1m→15dk, 2m→20dk, 3m→25dk, 45m→45dk, 1h→60dk.
+        Diğer TF: mum × %25, en az 600 sn (Binance alt sınırı).
+        """
+        tf = (timeframe or "15").strip().lower()
+        # Açık tablo (saniye). Binance: GTD > now+600 zorunlu.
+        explicit = {
+            "1": 15 * 60, "1m": 15 * 60,
+            "2": 20 * 60, "2m": 20 * 60,
+            "3": 25 * 60, "3m": 25 * 60,
+            "45": 45 * 60, "45m": 45 * 60,
+            "60": 60 * 60, "1h": 60 * 60, "60m": 60 * 60,
+        }
+        if tf in explicit:
+            return explicit[tf]
+        minutes_map = {
+            "5": 5, "5m": 5,
+            "15": 15, "15m": 15,
+            "30": 30, "30m": 30,
+            "120": 120, "2h": 120,
+            "240": 240, "4h": 240,
+            "d": 1440, "1d": 1440, "day": 1440,
+        }
+        mins = minutes_map.get(tf, 15)
+        # Binance: goodTillDate > now+600 (eşitlik reddedilir). En az 660 sn.
+        return max(660, int(mins * 60 * 0.25))
+
+    @staticmethod
+    def _planned_r_value(
+        entry: float | None, stop: float | None, tp: float | None
+    ) -> float | None:
+        """Hedef R = |TP-entry| / |entry-stop|."""
+        if entry is None or stop is None or tp is None:
+            return None
+        r_dist = abs(entry - stop)
+        if r_dist <= 0:
+            return None
+        return round(abs(tp - entry) / r_dist, 4)
+
+    def _send_limit_order(
+        self,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float,
+        good_till_ms: int,
+    ) -> tuple[int, object]:
+        """
+        LIMIT emir + GTD (Good Till Date). Dolum olunca tracker TP/SL kurar.
+        """
+        price = self._round_price(symbol, limit_price)
+        q = _str_amount(self._round_qty(symbol, qty))
+        params = {
+            "symbol": symbol,
+            "side": side,
+            "type": "LIMIT",
+            "quantity": q,
+            "price": _str_amount(price),
+            "timeInForce": "GTD",
+            "goodTillDate": str(int(good_till_ms)),
+        }
+        return signed_request(self._settings, "POST", "/fapi/v1/order", params)
 
     @staticmethod
     def _candle_swept_target(signal: Signal) -> tuple[bool, str]:
@@ -379,6 +427,56 @@ class BinanceFuturesOrderExecutor:
                 symbol, data.get("msg") if isinstance(data, dict) else data,
             )
         return st == 200
+
+    def close_open_position(
+        self, symbol: str, *, side: str, qty: float | None = None
+    ) -> tuple[bool, float | None, str | None]:
+        """
+        Panel / manuel kapatma (Faz 32).
+
+        Canlı positionAmt varsa onu kullanır; yoksa DB qty ile reduceOnly MARKET.
+        Returns: (ok, close_price_or_None, error_or_None)
+        """
+        amt = self._current_position_amt(symbol)
+        if abs(amt) < 1e-12:
+            # Borsada pozisyon yok — DB qty ile dene (zaten kapanmış olabilir).
+            if qty is None or qty <= 0:
+                return False, None, "borsada açık pozisyon yok"
+            amt = float(qty) if str(side).upper() == "LONG" else -float(qty)
+        if not self._close_position(symbol, amt):
+            return False, None, "market kapatma emri başarısız"
+        # Algo TP/SL closePosition ile otomatik düşer; yine de temizle.
+        try:
+            self._cancel_open_algo_orders(symbol)
+        except Exception:  # noqa: BLE001
+            pass
+        mark = self._last_price(symbol)
+        return True, mark, None
+
+    def cancel_limit_entry(
+        self, symbol: str, order_id: int
+    ) -> tuple[bool, str | None]:
+        """
+        PENDING limit giriş emrini iptal et (panel manuel iptal).
+        Zaten dolmuş/iptal ise de True sayılır (idempotent).
+        """
+        st, data = signed_request(
+            self._settings,
+            "DELETE",
+            "/fapi/v1/order",
+            {"symbol": symbol, "orderId": int(order_id)},
+        )
+        if st == 200:
+            return True, None
+        msg = ""
+        if isinstance(data, dict):
+            msg = str(data.get("msg") or data.get("code") or data)
+            # -2011 Unknown order → zaten yok / dolmuş.
+            if data.get("code") in (-2011, -2013):
+                return True, None
+        else:
+            msg = str(data)
+        return False, msg or f"iptal başarısız status={st}"
 
     # ─────────────────────────────────────────────────────────────────────────
     # MARKET emri — precision-retry'lı
@@ -607,20 +705,21 @@ class BinanceFuturesOrderExecutor:
                 error=f"Mum-süpürme: {swreason}",
             )
 
-        # ── SLIPPAGE KORUMASI (reverse'den ÖNCE) ──────────────────────────
-        # İndikatör giriş fiyatı verdiyse, gerçek fiyat oradan çok sapmışsa
-        # işlemi açma (risk/ödül bozulmasın). Reverse'den önce: kötü girişte
-        # mevcut pozisyona da dokunma.
+        # ── GİRİŞ KARARI (Faz 31): market ≤%0.1 sapma | limit >%0.1 ─────────
+        entry_mode = "market"
+        entry_reason = ""
         if signal.entry is not None:
-            proceed, reason = self._slippage_gate(
+            entry_mode, entry_reason = self._entry_decision(
                 symbol, float(signal.entry), signal.timeframe
             )
-            if not proceed:
-                logger.info("Slippage koruması: %s atlandı — %s", symbol, reason)
+            if entry_mode == "skip":
+                logger.info("Giriş atlandı: %s — %s", symbol, entry_reason)
                 return OrderExecutionResult(
                     ok=True, skipped=True, symbol_binance=symbol,
-                    error=f"Slippage koruması: {reason}",
+                    error=f"Slippage: {entry_reason}",
                 )
+            if entry_mode == "limit":
+                logger.info("Limit emir yolu: %s — %s", symbol, entry_reason)
 
         # ── REVERSE + TEK POZİSYON ────────────────────────────────────────
         # Aynı sembolde açık pozisyon var mı? (tek kaynak doğruluk: Binance)
@@ -669,13 +768,15 @@ class BinanceFuturesOrderExecutor:
 
         # ── RİSK MODU ─────────────────────────────────────────────────────
         if signal.uses_risk_sizing():
-            px = self._last_price(symbol)
+            # Limit yolunda planlama fiyatı = indikatör girişi; market = anlık fiyat.
+            px = float(signal.entry) if entry_mode == "limit" else self._last_price(symbol)
             if px is None:
                 return OrderExecutionResult(
-                    ok=False, error="Futures: risk modu için anlık fiyat alınamadı."
+                    ok=False, error="Futures: risk modu için fiyat alınamadı."
                 )
             entry_px = px
 
+            # Mutlak stop_loss varsa sabit kalır (Faz 31 — R için qty buna göre).
             stop = resolve_stop_price(px, signal.side, signal)
             if stop is None:
                 return OrderExecutionResult(
@@ -776,6 +877,57 @@ class BinanceFuturesOrderExecutor:
                 )
             logger.warning("Futures: sabit hacim modu — stop yok, pozisyon korumasız!")
 
+        # ── LIMIT EMİR YOLU (Faz 31) ─────────────────────────────────────
+        if entry_mode == "limit" and signal.uses_risk_sizing() and stop_px is not None:
+            wait_secs = self._timeframe_wait_seconds(signal.timeframe)
+            # Binance: GTD > now+600sn (eşitlik 400). +30sn pay.
+            gtd_ms = int((time.time() + wait_secs + 30) * 1000)
+            from datetime import datetime, timezone
+
+            limit_expires_iso = datetime.fromtimestamp(
+                gtd_ms / 1000.0, tz=timezone.utc
+            ).isoformat()
+            tp_plan = resolve_take_profit_price(entry_px, stop_px, signal.side, signal)
+            planned_r = self._planned_r_value(entry_px, stop_px, tp_plan)
+
+            logger.info(
+                "Futures LIMIT GTD: symbol=%s timeframe=%r wait=%ss expires=%s",
+                symbol, signal.timeframe, wait_secs + 30, limit_expires_iso,
+            )
+            status, data = self._send_limit_order(
+                symbol, side, qty, float(signal.entry), gtd_ms
+            )
+            if status != 200 or not isinstance(data, dict):
+                msg = data.get("msg") if isinstance(data, dict) else data
+                return OrderExecutionResult(
+                    ok=False,
+                    error=f"Futures LIMIT HTTP {status}: {msg}",
+                )
+            try:
+                order_id = int(data.get("orderId") or 0) or None
+            except (TypeError, ValueError):
+                order_id = None
+
+            logger.info(
+                "Futures LIMIT PENDING: symbol=%s orderId=%s price=%s qty=%s GTD=%ss",
+                symbol, order_id, signal.entry, qty, wait_secs,
+            )
+            return OrderExecutionResult(
+                ok=True,
+                pending=True,
+                order=order_id,
+                volume=qty,
+                symbol_binance=symbol,
+                entry_price=float(signal.entry),
+                stop_price=stop_px,
+                tp_price=tp_plan,
+                entry_mode="limit",
+                planned_r=planned_r,
+                limit_expires_at=limit_expires_iso,
+                reversed_from=reversed_from,
+                added_to_existing=added_to_existing,
+            )
+
         # ── MARKET emri (precision-retry'lı) ───────────────────────────────
         status, data = self._send_market_order(symbol, side, qty)
         if status != 200 or not isinstance(data, dict):
@@ -803,8 +955,8 @@ class BinanceFuturesOrderExecutor:
         avg_entry = avg_price if avg_price and avg_price > 0 else entry_px
 
         logger.info(
-            "Futures MARKET: symbol=%s side=%s orderId=%s execQty=%s avgPrice=%s",
-            symbol, side, order_id, executed_qty, avg_price,
+            "Futures MARKET: symbol=%s side=%s orderId=%s execQty=%s avgPrice=%s mode=%s",
+            symbol, side, order_id, executed_qty, avg_price, entry_mode,
         )
 
         # ── TP / SL (risk modu + dolum) ────────────────────────────────────
@@ -813,8 +965,11 @@ class BinanceFuturesOrderExecutor:
         sl_order: int | None = None
         sl_error: str | None = None
         tp_price_for_repo: float | None = None
+        planned_r: float | None = None
 
         if signal.uses_risk_sizing() and stop_px is not None and actual_vol > 0:
+            # MARKET dolum fiyatına göre TP; stop SABİT (mutlak stop_loss korunur).
+            sizing_entry = avg_entry if avg_entry is not None else entry_px
             # SL — her zaman.
             sl_id, err = self._place_protection(
                 symbol=symbol, exit_side=exit_side,
@@ -827,13 +982,14 @@ class BinanceFuturesOrderExecutor:
             else:
                 sl_order = sl_id
 
-            # TP — indikatör mutlak hedef (take_profit) verdiyse onu, yoksa tp_r ile.
+            # TP — indikatör mutlak hedef veya tp_r; giriş = gerçek dolum fiyatı.
             tp_raw = (
-                resolve_take_profit_price(entry_px, stop_px, signal.side, signal)
-                if entry_px is not None else None
+                resolve_take_profit_price(sizing_entry, stop_px, signal.side, signal)
+                if sizing_entry is not None else None
             )
             if tp_raw is not None:
                 tp_price_for_repo = tp_raw
+                planned_r = self._planned_r_value(sizing_entry, stop_px, tp_raw)
                 tp_id, terr = self._place_protection(
                     symbol=symbol, exit_side=exit_side,
                     order_type="TAKE_PROFIT_MARKET",
@@ -885,6 +1041,8 @@ class BinanceFuturesOrderExecutor:
             tp_price=tp_price_for_repo,
             reversed_from=reversed_from,
             added_to_existing=added_to_existing,
+            entry_mode="market",
+            planned_r=planned_r,
         )
 
     # ─────────────────────────────────────────────────────────────────────────

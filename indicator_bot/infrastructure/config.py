@@ -207,6 +207,9 @@ def load_settings() -> Settings:
         alert_cooldown_minutes=int(
             os.environ.get("ALERT_COOLDOWN_MINUTES", "30")
         ),
+        alert_startup_grace_minutes=int(
+            os.environ.get("ALERT_STARTUP_GRACE_MINUTES", "10")
+        ),
         enable_post_signal_commentary=_truthy("POST_SIGNAL_COMMENTARY"),
         openai_api_key=openai_key,
         openai_commentary_model=model,
@@ -219,4 +222,35 @@ def load_settings() -> Settings:
         position_summary_include_ai=pos_ai,
         telegram_poll_commands=tg_poll,
         commentary_indicator_context=indicator_ctx,
+        # ── Breakout / fon broker (Faz 33) ────────────────────────────────
+        breakout_mode=(
+            os.environ.get("BREAKOUT_MODE", "paper").strip().lower() or "paper"
+        ),
+        breakout_api_key=os.environ.get("BREAKOUT_API_KEY", "").strip() or None,
+        breakout_api_secret=os.environ.get("BREAKOUT_API_SECRET", "").strip() or None,
+        breakout_base_url=(
+            os.environ.get("BREAKOUT_API_BASE_URL", "").strip()
+            or "https://api.breakoutprop.com"
+        ),
+        breakout_email=os.environ.get("BREAKOUT_EMAIL", "").strip() or None,
+        breakout_imap_host=(
+            os.environ.get("BREAKOUT_IMAP_HOST", "imap.gmail.com").strip()
+            or "imap.gmail.com"
+        ),
+        breakout_imap_port=int(
+            os.environ.get("BREAKOUT_IMAP_PORT", "993") or "993"
+        ),
+        breakout_imap_user=os.environ.get("BREAKOUT_IMAP_USER", "").strip() or None,
+        breakout_imap_password=(
+            os.environ.get("BREAKOUT_IMAP_PASSWORD", "").strip() or None
+        ),
+        breakout_proxy_url=(
+            os.environ.get("BREAKOUT_PROXY_URL", "").strip() or None
+        ),
+        fund_worker_token=(
+            os.environ.get("FUND_WORKER_TOKEN", "").strip() or None
+        ),
+        fund_paper_balance_usdt=float(
+            os.environ.get("FUND_PAPER_BALANCE_USDT", "10000") or "10000"
+        ),
     )

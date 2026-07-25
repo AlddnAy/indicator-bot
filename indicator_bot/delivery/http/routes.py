@@ -18,6 +18,7 @@ from __future__ import annotations
 import hmac
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 from flask import (
@@ -33,6 +34,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from indicator_bot.application.use_cases.process_incoming_signal import (
     ProcessIncomingSignalUseCase,
 )
+from indicator_bot.domain.signal_coherence import extract_alert_side_hint
 from indicator_bot.application.use_cases.system_health import GetSystemHealthUseCase
 from indicator_bot.delivery.http.auth import (
     login_required,
@@ -157,6 +159,32 @@ def _token_ok(expected: str | None, given: str) -> bool:
     return hmac.compare_digest(str(expected), str(given))
 
 
+def _fund_panel_since_iso(runtime_config) -> str | None:
+    """runtime_config.fund_panel_since (YYYY-MM-DD) → UTC gün başlangıcı ISO."""
+    if runtime_config is None:
+        return None
+    raw = str(runtime_config.get().get("fund_panel_since") or "").strip()
+    if not raw:
+        return None
+    try:
+        day = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return f"{day.isoformat()}T00:00:00+00:00"
+
+
+def _fund_panel_opened_ok(opened_at: str | None, since_iso: str | None) -> bool:
+    if not since_iso:
+        return True
+    from indicator_bot.infrastructure.persistence.position_repo import SqlitePositionRepository
+
+    opened_dt = SqlitePositionRepository._parse_dt(opened_at)  # noqa: SLF001
+    since_dt = SqlitePositionRepository._parse_dt(since_iso)  # noqa: SLF001
+    if opened_dt is None or since_dt is None:
+        return True
+    return opened_dt >= since_dt
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Route kayıtları
 # ─────────────────────────────────────────────────────────────────────────────
@@ -170,6 +198,10 @@ def register_routes(
     price_fetcher=None,
     settings=None,
     user_repo=None,
+    order_executor=None,
+    daily_risk=None,
+    fund_executor=None,
+    fund_remote_jobs=None,
 ) -> None:
     """
     Tüm endpoint'leri uygulamaya bağlar.
@@ -183,7 +215,29 @@ def register_routes(
                        None ise current/pnl alanları None bırakılır (panel tolere eder).
         settings:      changelog.json yolunu db_path dizininden türetmek için.
         user_repo:     panel giriş kullanıcıları deposu (login + kullanıcı yönetimi).
+        order_executor: panel manuel kapatma (Binance futures close / limit iptal).
+        fund_executor:  Breakout/fon manuel kapatma + limit iptal.
+        fund_remote_jobs: PC worker kuyruğu (BREAKOUT_MODE=remote).
+        daily_risk:    fon broker kapanışında UTC günlük risk sayacı.
     """
+
+    def _fund_worker_token_ok() -> bool:
+        """PC worker: X-Fund-Worker-Token == FUND_WORKER_TOKEN (yoksa WEBHOOK_TOKEN)."""
+        expected = (
+            (getattr(settings, "fund_worker_token", None) if settings else None)
+            or (getattr(settings, "webhook_token", None) if settings else None)
+            or ""
+        ).strip()
+        if not expected:
+            return False
+        got = (
+            request.headers.get("X-Fund-Worker-Token")
+            or request.args.get("token")
+            or ""
+        ).strip()
+        if not got:
+            return False
+        return hmac.compare_digest(got, expected)
 
     # ─────────────────────────────────────────────────────────────────────
     # KİMLİK DOĞRULAMA (authentication) uçları
@@ -296,9 +350,84 @@ def register_routes(
     @app.get("/api/settings")
     @login_required
     def get_settings():
+        """
+        Panel canlı ayarları + .env bağlantı durumu.
+
+        İki ayrı kapı vardır (karıştırılmamalı):
+            1) settings.binance_enabled  → panel şalteri (anında aç/kapa)
+            2) connection.enable_binance → .env ENABLE_BINANCE (yeniden başlatma gerekir)
+        Emir ancak İKİSİ de açıkken gider.
+        """
         if runtime_config is None:
             return jsonify({"ok": False, "error": "runtime config yok"}), 404
-        return jsonify({"ok": True, "settings": runtime_config.get()}), 200
+
+        from indicator_bot.delivery.http.app_factory import CONFIG_SETTINGS_KEY
+
+        app_settings = app.config.get(CONFIG_SETTINGS_KEY)
+        # .env / Settings katmanı — panel şalterinden bağımsız "gerçek bağlantı" durumu.
+        connection = {
+            "enable_binance": bool(getattr(app_settings, "enable_binance", False)),
+            "has_api_keys": bool(
+                getattr(app_settings, "binance_api_key", None)
+                and getattr(app_settings, "binance_api_secret", None)
+            ),
+            "trade_mode": getattr(app_settings, "trade_mode", "futures"),
+            # Breakout / fon (Faz 33–34) — live = Playwright oturum
+            "breakout_mode": getattr(app_settings, "breakout_mode", "paper"),
+            "breakout_configured": False,
+            "breakout_proxy_configured": bool(
+                getattr(app_settings, "breakout_proxy_url", None)
+            ),
+            "fund_worker_token_configured": bool(
+                getattr(app_settings, "fund_worker_token", None)
+                or getattr(app_settings, "webhook_token", None)
+            ),
+            "fund_remote_pending": 0,
+        }
+        if fund_remote_jobs is not None:
+            try:
+                connection["fund_remote_pending"] = int(
+                    fund_remote_jobs.pending_count()
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from indicator_bot.infrastructure.fund.playwright_terminal import (
+                default_paths,
+                storage_exists,
+            )
+            from pathlib import Path
+
+            db = getattr(app_settings, "db_path", None) or "./data/bot.db"
+            data_dir = (
+                Path("./data")
+                if db in (":memory:", "")
+                else Path(db).resolve().parent
+            )
+            paths = default_paths(data_dir)
+            connection["breakout_configured"] = storage_exists(paths["storage"])
+        except Exception:  # noqa: BLE001
+            connection["breakout_configured"] = bool(
+                getattr(app_settings, "breakout_api_key", None)
+                and getattr(app_settings, "breakout_api_secret", None)
+            )
+        try:
+            from indicator_bot.infrastructure.fund.session_watch import (
+                read_session_status,
+            )
+
+            connection["breakout_session"] = read_session_status(app_settings)
+        except Exception:  # noqa: BLE001
+            connection["breakout_session"] = {
+                "ok": False,
+                "state": "unknown",
+                "note": "session status okunamadı",
+            }
+        return jsonify({
+            "ok": True,
+            "settings": runtime_config.get(),
+            "connection": connection,
+        }), 200
 
     @app.post("/api/settings")
     @login_required
@@ -339,7 +468,20 @@ def register_routes(
         if position_repo is None:
             return jsonify({"ok": False, "error": "position repo yok"}), 404
 
-        open_rows = position_repo.list_open()
+        fund_since_iso = _fund_panel_since_iso(runtime_config)
+
+        open_rows = list(position_repo.list_open())
+        try:
+            open_rows.extend(position_repo.list_pending())
+        except Exception:  # noqa: BLE001
+            pass
+
+        if fund_since_iso:
+            open_rows = [
+                r for r in open_rows
+                if (getattr(r, "broker", "binance") or "binance") != "fund"
+                or _fund_panel_opened_ok(getattr(r, "opened_at", None), fund_since_iso)
+            ]
 
         # Anlık fiyatları tek seferde çekmeyi dene (varsa). Hata olursa sessizce
         # boş sözlüğe düş — pozisyon listesi yine de dönsün.
@@ -365,13 +507,22 @@ def register_routes(
                 except (TypeError, ValueError):
                     current = None
 
-            # Anlık PnL — yalnızca gerekli değerlerin hepsi varsa hesapla.
+            # Anlık PnL — yalnızca OPEN (dolmuş) pozisyonlarda.
+            # PENDING limitte qty/entry plan; piyasa PnL yanıltıcı yeşil/kırmızı gösterir.
             pnl_quote = None
             pnl_pct = None
+            pnl_r = None
+            expected_pnl_quote = None
             notional = None
+            status = getattr(r, "status", "OPEN") or "OPEN"
             if entry is not None and qty is not None:
                 notional = round(float(entry) * float(qty), 8)
-            if current is not None and entry is not None and qty is not None:
+            if (
+                status != "PENDING"
+                and current is not None
+                and entry is not None
+                and qty is not None
+            ):
                 if str(r.side).upper() == "LONG":
                     pnl_quote = (current - float(entry)) * float(qty)
                 else:  # SHORT
@@ -381,44 +532,935 @@ def register_routes(
                 base = float(entry) * float(qty)
                 pnl_pct = round((pnl_quote / base) * 100.0, 4) if base else None
 
+            # Anlık R + TP'de beklenen kazanç (Faz 32).
+            stop = r.stop_price
+            tp = r.tp_price
+            if (getattr(r, "broker", "binance") or "binance") == "fund" and entry is not None:
+                from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
+
+                stop, tp = fund_effective_stop_tp(entry, r.side, stop, tp)
+            planned = getattr(r, "planned_r", None)
+            if entry is not None and stop is not None:
+                is_long = str(r.side).upper() == "LONG"
+                risk = (float(entry) - float(stop)) if is_long else (float(stop) - float(entry))
+                if risk and abs(risk) > 0:
+                    if status != "PENDING" and current is not None:
+                        diff = (current - float(entry)) if is_long else (float(entry) - current)
+                        pnl_r = round(diff / risk, 4)
+                    # Beklenen quote kazanç @ TP: planned_r × risk × qty
+                    # planned_r yoksa TP fiyatından türet.
+                    r_target = planned
+                    if r_target is None and tp is not None:
+                        tp_diff = (float(tp) - float(entry)) if is_long else (float(entry) - float(tp))
+                        r_target = tp_diff / risk if abs(risk) > 0 else None
+                    if r_target is not None and qty is not None:
+                        expected_pnl_quote = round(float(r_target) * abs(risk) * float(qty), 8)
+
             positions.append(
                 {
                     "id": r.id,
                     "symbol": r.symbol_binance,
                     "side": r.side,
+                    "broker": getattr(r, "broker", "binance"),
+                    "status": status,
                     "entry": entry,
                     "current": current,
                     "qty": qty,
                     "notional": notional,
                     "pnl_quote": pnl_quote,
                     "pnl_pct": pnl_pct,
-                    "stop": r.stop_price,
-                    "tp": r.tp_price,
+                    "pnl_r": pnl_r,
+                    "planned_r": planned,
+                    "expected_pnl_quote": expected_pnl_quote,
+                    "stop": stop,
+                    "tp": tp,
                     "opened_at": r.opened_at,
+                    "limit_expires_at": getattr(r, "limit_expires_at", None),
                 }
             )
 
-        return jsonify({"ok": True, "positions": positions}), 200
+        return jsonify({
+            "ok": True,
+            "positions": positions,
+            "fund_panel_since": (
+                runtime_config.get().get("fund_panel_since")
+                if runtime_config is not None else None
+            ),
+            "counts": {
+                "all": len(positions),
+                "binance": sum(
+                    1 for p in positions
+                    if (p.get("broker") or "binance") == "binance"
+                ),
+                "fund": sum(
+                    1 for p in positions
+                    if (p.get("broker") or "") == "fund"
+                ),
+            },
+        }), 200
+
+    @app.post("/api/positions/<int:position_id>/close")
+    @login_required
+    def close_position(position_id: int):
+        """
+        Panelden manuel pozisyon kapatma (Faz 32).
+
+        - Binance OPEN  → reduceOnly MARKET + DB MANUAL
+        - Binance PENDING → limit emir iptal + DB CANCELLED
+        - Fund (stub)   → yalnızca DB (API yok)
+        """
+        from datetime import datetime, timezone
+
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+
+        row = None
+        try:
+            row = position_repo.get_active_by_id(position_id)
+        except Exception:  # noqa: BLE001
+            # Eski repo sürümü: listeden bul.
+            for cand in list(position_repo.list_open()) + list(
+                getattr(position_repo, "list_pending", lambda: [])()
+            ):
+                if cand.id == position_id:
+                    row = cand
+                    break
+        if row is None:
+            return jsonify({"ok": False, "error": "açık/pending pozisyon bulunamadı"}), 404
+
+        broker = getattr(row, "broker", "binance") or "binance"
+        status = getattr(row, "status", "OPEN") or "OPEN"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        close_price = None
+        close_reason = "MANUAL"
+        exchange_ok = True
+        exchange_err = None
+
+        # ── Borsada kapat / iptal ─────────────────────────────────────────
+        if broker == "binance" and order_executor is not None:
+            close_fn = getattr(order_executor, "close_open_position", None)
+            cancel_fn = getattr(order_executor, "cancel_limit_entry", None)
+            if status == "PENDING":
+                close_reason = "CANCELLED"
+                oid = getattr(row, "entry_order_id", None)
+                if cancel_fn is not None and oid:
+                    exchange_ok, exchange_err = cancel_fn(row.symbol_binance, int(oid))
+                    if not exchange_ok:
+                        return jsonify({
+                            "ok": False,
+                            "error": exchange_err or "limit iptal başarısız",
+                        }), 502
+            elif close_fn is not None:
+                exchange_ok, close_price, exchange_err = close_fn(
+                    row.symbol_binance,
+                    side=row.side,
+                    qty=row.executed_qty,
+                )
+                if not exchange_ok:
+                    return jsonify({
+                        "ok": False,
+                        "error": exchange_err or "borsa kapatma başarısız",
+                    }), 502
+            # close_fn yok (StubOrderExecutor / dry-run) → sadece DB kapanışı.
+        elif broker == "fund":
+            # Breakout fund executor (paper: DB; live: API).
+            ex = fund_executor
+            if status == "PENDING":
+                close_reason = "CANCELLED"
+                oid = getattr(row, "entry_order_id", None)
+                cancel_fn = getattr(ex, "cancel_limit_entry", None) if ex else None
+                if cancel_fn is not None and oid:
+                    exchange_ok, exchange_err = cancel_fn(row.symbol_binance, int(oid))
+                    if not exchange_ok:
+                        return jsonify({
+                            "ok": False,
+                            "error": exchange_err or "fon limit iptal başarısız",
+                        }), 502
+            else:
+                close_fn = getattr(ex, "close_open_position", None) if ex else None
+                if close_fn is not None:
+                    exchange_ok, close_price, exchange_err = close_fn(
+                        row.symbol_binance,
+                        side=row.side,
+                        qty=row.executed_qty,
+                    )
+                    if not exchange_ok:
+                        return jsonify({
+                            "ok": False,
+                            "error": exchange_err or "fon kapatma başarısız",
+                        }), 502
+        elif broker == "binance":
+            if status == "PENDING":
+                close_reason = "CANCELLED"
+
+        # Anlık fiyat yoksa price_fetcher'dan dene (PnL için).
+        if close_price is None and price_fetcher is not None and status == "OPEN":
+            try:
+                prices = price_fetcher([row.symbol_binance]) or {}
+                p = prices.get(row.symbol_binance)
+                if p is not None:
+                    close_price = float(p)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # PnL (tracker ile aynı formül).
+        pnl_quote = None
+        pnl_r = None
+        entry = row.entry_price
+        stop = row.stop_price
+        qty = row.executed_qty
+        if close_price is not None and entry is not None:
+            is_long = str(row.side).upper() == "LONG"
+            diff = (close_price - float(entry)) if is_long else (float(entry) - close_price)
+            if qty is not None:
+                pnl_quote = round(diff * float(qty), 8)
+            if stop is not None:
+                risk = (float(entry) - float(stop)) if is_long else (float(stop) - float(entry))
+                if risk and abs(risk) > 0:
+                    pnl_r = round(diff / risk, 4)
+
+        try:
+            position_repo.close(
+                row.id,
+                closed_at_iso=now_iso,
+                close_price=close_price,
+                close_reason=close_reason,
+                pnl_quote=pnl_quote,
+                pnl_r=pnl_r,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": f"DB kapatma hatası: {exc}"}), 500
+
+        # Fon günlük risk sayacı.
+        if daily_risk is not None and broker == "fund" and close_reason == "MANUAL":
+            try:
+                fund_r = 1.0
+                if runtime_config is not None:
+                    fund_r = float(runtime_config.get().get("fund_risk_r", 1.0))
+                daily_risk.record_close(
+                    broker,
+                    close_reason=close_reason,
+                    pnl_r=pnl_r,
+                    fund_risk_r=fund_r,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        return jsonify({
+            "ok": True,
+            "position_id": row.id,
+            "close_reason": close_reason,
+            "close_price": close_price,
+            "pnl_quote": pnl_quote,
+            "pnl_r": pnl_r,
+        }), 200
+
+    @app.post("/api/fund/test-limit")
+    @login_required
+    def fund_test_limit():
+        """
+        Panel Fund bağlantı testi: Playwright ile mini DOGE LIMIT atıp iptal eder.
+
+        Body (opsiyonel JSON):
+          symbol (default DOGEUSDT), side (LONG), price (0.01), qty (10),
+          cancel (true) — dolmasın diye düşük fiyat + iptal.
+        Cloudflare/oturum sorununda ok=false + hata metni.
+        90–180 sn sürebilir.
+        """
+        if settings is None:
+            return jsonify({"ok": False, "error": "settings yok"}), 500
+
+        body = request.get_json(silent=True) or {}
+        symbol = str(body.get("symbol") or "DOGEUSDT").strip().upper()
+        if not symbol.endswith("USDT"):
+            symbol = f"{symbol}USDT"
+        side = str(body.get("side") or "LONG").strip().upper()
+        if side not in ("LONG", "SHORT"):
+            return jsonify({"ok": False, "error": "side LONG|SHORT olmalı"}), 400
+        try:
+            price = float(body.get("price", 0.01))
+            qty = float(body.get("qty", 10))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "price/qty sayı olmalı"}), 400
+        if price <= 0 or qty <= 0:
+            return jsonify({"ok": False, "error": "price ve qty > 0 olmalı"}), 400
+        cancel_after = body.get("cancel", True)
+        if isinstance(cancel_after, str):
+            cancel_after = cancel_after.strip().lower() not in ("0", "false", "no")
+
+        mode = (getattr(settings, "breakout_mode", None) or "paper").strip().lower()
+        if mode == "remote":
+            if fund_remote_jobs is None:
+                return jsonify({"ok": False, "error": "remote jobs repo yok"}), 500
+            job_id = fund_remote_jobs.enqueue(
+                action="place_limit",
+                payload={
+                    "symbol": symbol,
+                    "side": side,
+                    "price": price,
+                    "qty": qty,
+                    "cancel_after": bool(cancel_after),
+                    "test": True,
+                },
+            )
+            return jsonify({
+                "ok": True,
+                "mode": "remote",
+                "job_id": job_id,
+                "message": (
+                    f"Test işi #{job_id} kuyruğa alındı — "
+                    "PC'de fund_local_worker çalışıyorsa DOGE mini LIMIT atar."
+                ),
+            }), 200
+        if mode != "live":
+            return jsonify({
+                "ok": False,
+                "error": (
+                    f"BREAKOUT_MODE={mode} — test için live (sunucu) veya "
+                    "remote (PC worker) gerekir."
+                ),
+            }), 400
+
+        try:
+            from indicator_bot.infrastructure.fund.playwright_orders import (
+                run_panel_connectivity_test,
+            )
+
+            t0 = time.time()
+            result = run_panel_connectivity_test(
+                settings,
+                symbol=symbol,
+                side=side,
+                price=price,
+                qty=qty,
+                cancel_after=bool(cancel_after),
+            )
+            result["elapsed_s"] = round(time.time() - t0, 1)
+            return jsonify(result), 200
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({
+                "ok": False,
+                "error": str(exc),
+                "hint": (
+                    "Cloudflare / oturum / UI yüklenemedi olabilir. "
+                    "data/breakout_shots/panel_test_error*.png kontrol et."
+                ),
+            }), 200
+
+    @app.post("/api/fund/jobs/claim")
+    def fund_jobs_claim():
+        """PC worker: sıradaki pending işi claim et. Auth: X-Fund-Worker-Token."""
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if fund_remote_jobs is None:
+            return jsonify({"ok": False, "error": "remote jobs yok"}), 500
+        body = request.get_json(silent=True) or {}
+        worker_id = str(body.get("worker_id") or "pc").strip() or "pc"
+        job = fund_remote_jobs.claim_next(worker_id)
+        if job is None:
+            return jsonify({"ok": True, "job": None}), 200
+        return jsonify({"ok": True, "job": job}), 200
+
+    @app.post("/api/fund/jobs/<int:job_id>/complete")
+    def fund_jobs_complete(job_id: int):
+        """PC worker: iş sonucu bildir."""
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if fund_remote_jobs is None:
+            return jsonify({"ok": False, "error": "remote jobs yok"}), 500
+        body = request.get_json(silent=True) or {}
+        ok = bool(body.get("ok", False))
+        result = body.get("result") if isinstance(body.get("result"), dict) else {}
+        error = body.get("error")
+        if error is not None:
+            error = str(error)[:500]
+        done = fund_remote_jobs.complete(
+            job_id, ok=ok, result=result, error=error
+        )
+        if not done:
+            return jsonify({
+                "ok": False,
+                "error": "job bulunamadı veya claimed değil",
+            }), 404
+
+        # PENDING pozisyonu worker sonucuna bağla (sahte paper fill olmasın).
+        sync = None
+        if position_repo is not None:
+            try:
+                sync = _sync_fund_pending_from_job(
+                    position_repo,
+                    job_id=job_id,
+                    jobs=fund_remote_jobs,
+                    ok=ok,
+                    result=result or {},
+                )
+            except Exception as exc:  # noqa: BLE001
+                sync = {"ok": False, "error": str(exc)[:200]}
+
+        return jsonify({"ok": True, "job_id": job_id, "position_sync": sync}), 200
+
+    def _sync_fund_pending_from_job(
+        repo,
+        *,
+        job_id: int,
+        jobs,
+        ok: bool,
+        result: dict,
+    ) -> dict:
+        """
+        place_limit job:
+          ok + pending → PENDING kalır (limit Breakout'ta, fill/TP-SL watchlist).
+          ok + tpsl_verified → OPEN.
+          fail → PENDING CANCELLED.
+        """
+        job = jobs.get(job_id) if jobs is not None else None
+        if not job:
+            return {"ok": False, "error": "job yok"}
+        action = (job.get("action") or "").strip()
+        payload = job.get("payload") or {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if action != "place_limit":
+            return {"ok": True, "skipped": True, "reason": "not place_limit"}
+        if payload.get("test"):
+            return {"ok": True, "skipped": True, "reason": "test job"}
+
+        client_oid = payload.get("client_order_id")
+        row = None
+        if client_oid is not None:
+            try:
+                row = repo.find_pending_by_entry_order(int(client_oid), broker="fund")
+            except (TypeError, ValueError):
+                row = None
+        if row is None:
+            # Yedek: sembol+side ile en son PENDING
+            sym = str(payload.get("symbol") or "").upper()
+            side = str(payload.get("side") or "").upper()
+            for p in repo.list_pending(broker="fund"):
+                if sym and p.symbol_binance != sym:
+                    continue
+                if side and str(p.side).upper() != side:
+                    continue
+                row = p
+                break
+        if row is None:
+            return {"ok": False, "error": "eşleşen PENDING yok"}
+
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if ok:
+            if result.get("pending") and not result.get("tpsl_verified"):
+                return {
+                    "ok": True,
+                    "action": "limit_placed",
+                    "position_id": row.id,
+                }
+            fill_px = float(
+                result.get("price") or row.entry_price or payload.get("price") or 0
+            )
+            qty = float(
+                result.get("qty") or row.executed_qty or payload.get("qty") or 0
+            )
+            oid = result.get("order_id")
+            repo.activate_pending(
+                row.id,
+                entry_price=fill_px or float(row.entry_price or 0),
+                executed_qty=qty or float(row.executed_qty or 0),
+                tp_order_id=int(oid) if oid else None,
+                sl_order_id=None,
+            )
+            return {"ok": True, "action": "activated", "position_id": row.id}
+
+        repo.close(
+            row.id,
+            closed_at_iso=now_iso,
+            close_price=None,
+            close_reason="CANCELLED",
+            pnl_quote=None,
+            pnl_r=None,
+        )
+        return {"ok": True, "action": "cancelled", "position_id": row.id}
+
+    @app.post("/api/fund/pending/activate")
+    def fund_pending_activate():
+        """Worker: limit doldu (+ opsiyonel TP/SL) → PENDING'i OPEN yap."""
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 500
+        body = request.get_json(silent=True) or {}
+        client_oid = body.get("client_order_id")
+        if client_oid is None:
+            return jsonify({"ok": False, "error": "client_order_id gerekli"}), 400
+        try:
+            oid_int = int(client_oid)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "client_order_id geçersiz"}), 400
+
+        row = position_repo.find_pending_by_entry_order(oid_int, broker="fund")
+        reactivated = False
+        if row is None:
+            row = position_repo.find_by_entry_order(oid_int, broker="fund")
+            if row is None:
+                return jsonify({"ok": False, "error": "pozisyon bulunamadı"}), 404
+            reactivated = True
+
+        fill_px = float(body.get("price") or row.entry_price or 0)
+        qty = float(body.get("qty") or row.executed_qty or 0)
+        stop_px = body.get("stop")
+        tp_px = body.get("tp")
+        stop_f = float(stop_px) if stop_px is not None else row.stop_price
+        tp_f = float(tp_px) if tp_px is not None else row.tp_price
+
+        ok = position_repo.activate_fund_fill(
+            row.id,
+            entry_price=fill_px or float(row.entry_price or 0),
+            executed_qty=qty or float(row.executed_qty or 0),
+            stop_price=stop_f,
+            tp_price=tp_f,
+        )
+        if not ok:
+            return jsonify({"ok": False, "error": "OPEN yapılamadı (durum uygun değil)"}), 409
+        return jsonify({
+            "ok": True,
+            "position_id": row.id,
+            "reactivated": reactivated,
+            "tpsl_verified": bool(body.get("tpsl_verified")),
+        }), 200
+
+    @app.post("/api/fund/pending/cancel")
+    def fund_pending_cancel():
+        """Worker: GTD doldu → PENDING kapat."""
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 500
+        body = request.get_json(silent=True) or {}
+        client_oid = body.get("client_order_id")
+        if client_oid is None:
+            return jsonify({"ok": False, "error": "client_order_id gerekli"}), 400
+        try:
+            row = position_repo.find_pending_by_entry_order(
+                int(client_oid), broker="fund"
+            )
+        except (TypeError, ValueError):
+            row = None
+        if row is None:
+            return jsonify({"ok": True, "skipped": True, "reason": "zaten yok"}), 200
+        from datetime import datetime, timezone
+
+        position_repo.close(
+            row.id,
+            closed_at_iso=datetime.now(timezone.utc).isoformat(),
+            close_price=None,
+            close_reason="CANCELLED",
+            pnl_quote=None,
+            pnl_r=None,
+        )
+        return jsonify({"ok": True, "position_id": row.id}), 200
+
+    @app.get("/api/fund/open/list")
+    def fund_open_list():
+        """Worker: DB'deki fund OPEN pozisyonları (Breakout senkronu)."""
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 500
+        rows = list(position_repo.list_open(broker="fund"))
+        return jsonify({
+            "ok": True,
+            "positions": [
+                {
+                    "id": r.id,
+                    "symbol": r.symbol_binance,
+                    "side": r.side,
+                    "entry": r.entry_price,
+                    "qty": r.executed_qty,
+                    "stop": r.stop_price,
+                    "tp": r.tp_price,
+                }
+                for r in rows
+            ],
+        }), 200
+
+    @app.post("/api/fund/open/mark-closed")
+    def fund_open_mark_closed():
+        """
+        Worker: Breakout'ta artık yok → DB'de kapat (TP/SL/MANUAL otomatik).
+        Body: position_id, close_price (opsiyonel)
+        """
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 500
+
+        from datetime import datetime, timezone
+
+        from indicator_bot.infrastructure.fund.open_sync import (
+            compute_fund_pnl,
+            infer_fund_close_reason,
+        )
+
+        body = request.get_json(silent=True) or {}
+        try:
+            pid = int(body.get("position_id"))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "position_id gerekli"}), 400
+
+        row = position_repo.get_active_by_id(pid)
+        if row is None or getattr(row, "broker", "") != "fund":
+            return jsonify({"ok": True, "skipped": True, "reason": "zaten kapalı"}), 200
+
+        close_price = body.get("close_price")
+        if close_price is not None:
+            try:
+                close_price = float(close_price)
+            except (TypeError, ValueError):
+                close_price = None
+
+        if close_price is None and price_fetcher is not None:
+            try:
+                prices = price_fetcher([row.symbol_binance]) or {}
+                p = prices.get(row.symbol_binance)
+                if p is not None:
+                    close_price = float(p)
+            except Exception:  # noqa: BLE001
+                pass
+
+        close_reason = infer_fund_close_reason(
+            row.side,
+            row.entry_price,
+            row.stop_price,
+            row.tp_price,
+            close_price,
+        )
+        pnl_quote, pnl_r = compute_fund_pnl(
+            row.side,
+            row.entry_price,
+            row.stop_price,
+            row.executed_qty,
+            close_price,
+        )
+        now_iso = datetime.now(timezone.utc).isoformat()
+        position_repo.close(
+            pid,
+            closed_at_iso=now_iso,
+            close_price=close_price,
+            close_reason=close_reason,
+            pnl_quote=pnl_quote,
+            pnl_r=pnl_r,
+        )
+
+        if daily_risk is not None and close_reason in ("SL", "TP", "MANUAL"):
+            try:
+                fund_r = 1.0
+                if runtime_config is not None:
+                    fund_r = float(runtime_config.get().get("fund_risk_r", 1.0))
+                daily_risk.record_close(
+                    "fund",
+                    close_reason=close_reason,
+                    pnl_r=pnl_r,
+                    fund_risk_r=fund_r,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        return jsonify({
+            "ok": True,
+            "position_id": pid,
+            "symbol": row.symbol_binance,
+            "close_reason": close_reason,
+            "close_price": close_price,
+            "pnl_quote": pnl_quote,
+            "pnl_r": pnl_r,
+        }), 200
+
+    @app.get("/api/fund/jobs")
+    @login_required
+    def fund_jobs_list():
+        """Panel: son remote job'lar."""
+        if fund_remote_jobs is None:
+            return jsonify({"ok": False, "error": "remote jobs yok"}), 404
+        try:
+            limit = int(request.args.get("limit", 20))
+        except (TypeError, ValueError):
+            limit = 20
+        return jsonify({
+            "ok": True,
+            "pending": fund_remote_jobs.pending_count(),
+            "jobs": fund_remote_jobs.list_recent(limit),
+        }), 200
+
+    @app.post("/api/fund/jobs/<int:job_id>/cancel")
+    @login_required
+    def fund_jobs_cancel(job_id: int):
+        """Panel: bekleyen (pending) işi iptal et. claimed/done iptal edilemez."""
+        if fund_remote_jobs is None:
+            return jsonify({"ok": False, "error": "remote jobs yok"}), 404
+        job = fund_remote_jobs.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job yok"}), 404
+        status = job.get("status")
+        if status != "pending":
+            return jsonify({
+                "ok": False,
+                "error": (
+                    f"status={status} — sadece pending iptal edilir. "
+                    "claimed ise PC worker zaten çalışıyor (Ctrl+C ile durdur)."
+                ),
+                "job": job,
+            }), 400
+        if not fund_remote_jobs.cancel_pending(job_id):
+            return jsonify({"ok": False, "error": "iptal başarısız (artık pending değil)"}), 409
+        return jsonify({"ok": True, "job_id": job_id, "status": "cancelled"}), 200
+
+    @app.get("/api/fund/status")
+    @login_required
+    def fund_status():
+        """Fon paneli: mod, oturum, kuyruk, açık pozisyonlar, son işler."""
+        from indicator_bot.delivery.http.app_factory import CONFIG_SETTINGS_KEY
+
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+
+        fund_since_iso = _fund_panel_since_iso(runtime_config)
+        cfg = runtime_config.get() if runtime_config is not None else {}
+        app_settings = app.config.get(CONFIG_SETTINGS_KEY)
+
+        open_rows = list(position_repo.list_open(broker="fund"))
+        try:
+            open_rows.extend(position_repo.list_pending(broker="fund"))
+        except Exception:  # noqa: BLE001
+            pass
+        if fund_since_iso:
+            open_rows = [
+                r for r in open_rows
+                if _fund_panel_opened_ok(getattr(r, "opened_at", None), fund_since_iso)
+            ]
+
+        include_cancelled = bool(cfg.get("include_cancelled_in_pnl", False))
+
+        summary = position_repo.pnl_summary(
+            broker="fund",
+            include_cancelled=include_cancelled,
+            opened_since=fund_since_iso,
+        )
+        recent_trades = position_repo.list_closed(
+            8,
+            broker="fund",
+            include_cancelled=include_cancelled,
+            opened_since=fund_since_iso,
+        )
+
+        pending_jobs = 0
+        recent_jobs: list = []
+        if fund_remote_jobs is not None:
+            pending_jobs = fund_remote_jobs.pending_count()
+            recent_jobs = fund_remote_jobs.list_recent(8)
+
+        breakout_mode = getattr(app_settings, "breakout_mode", "paper") if app_settings else "paper"
+        session = {"ok": False, "state": "unknown"}
+        try:
+            from indicator_bot.infrastructure.fund.session_watch import read_session_status
+
+            session = read_session_status(app_settings)
+        except Exception:  # noqa: BLE001
+            pass
+
+        positions = []
+        for r in open_rows:
+            positions.append({
+                "id": r.id,
+                "symbol": r.symbol_binance,
+                "side": r.side,
+                "status": getattr(r, "status", "OPEN") or "OPEN",
+                "entry": r.entry_price,
+                "qty": r.executed_qty,
+                "stop": r.stop_price,
+                "tp": r.tp_price,
+                "opened_at": r.opened_at,
+            })
+
+        return jsonify({
+            "ok": True,
+            "breakout_mode": breakout_mode,
+            "fund_enabled": bool(cfg.get("fund_enabled")),
+            "fund_panel_since": cfg.get("fund_panel_since"),
+            "fund_symbols": cfg.get("fund_symbols") or [],
+            "fund_risk_r": cfg.get("fund_risk_r"),
+            "session": session,
+            "pending_jobs": pending_jobs,
+            "open_count": len(positions),
+            "open_positions": positions,
+            "recent_jobs": recent_jobs,
+            "recent_trades": recent_trades,
+            "summary": summary,
+        }), 200
+
+    @app.post("/api/fund/panel/cleanup-stale")
+    @login_required
+    def fund_panel_cleanup_stale():
+        """
+        fund_panel_since öncesindeki fund OPEN/PENDING kayıtlarını DB'de kapatır.
+        Breakout'ta hâlâ açık pozisyon varsa panelden manuel kapatın.
+        """
+        from datetime import datetime, timezone
+
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+
+        fund_since_iso = _fund_panel_since_iso(runtime_config)
+        if not fund_since_iso:
+            return jsonify({"ok": False, "error": "fund_panel_since tanımlı değil"}), 400
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        closed_ids = position_repo.close_broker_stale_open(
+            "fund",
+            before_iso=fund_since_iso,
+            closed_at_iso=now_iso,
+            close_reason="STALE_PANEL",
+        )
+        return jsonify({
+            "ok": True,
+            "closed_ids": closed_ids,
+            "fund_panel_since": (
+                runtime_config.get().get("fund_panel_since")
+                if runtime_config is not None else None
+            ),
+        }), 200
 
     @app.get("/api/history")
     @login_required
     def get_history():
         """
-        Kapanmış işlemler + PnL özeti. limit query param (default 100, max 500).
+        Kapanmış işlemler + PnL özeti.
+        ?broker=binance|fund → yalnızca o broker
+        ?page=1&per_page=50&since=2026-07-02 → sayfalı tarih filtresi
+        Yoksa: tüm trades + summary + summary_by_broker (panel özerk kartlar).
         """
         if position_repo is None:
             return jsonify({"ok": False, "error": "position repo yok"}), 404
 
-        # limit'i güvenli aralığa sıkıştır (kötü/eksik girdiye karşı).
         try:
-            limit = int(request.args.get("limit", 100))
+            per_page = int(request.args.get("per_page", request.args.get("limit", 100)))
         except (TypeError, ValueError):
-            limit = 100
-        limit = max(1, min(limit, 500))
+            per_page = 100
+        per_page = max(1, min(per_page, 500))
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        offset = (page - 1) * per_page
 
-        trades = position_repo.list_closed(limit)
-        summary = position_repo.pnl_summary()
-        return jsonify({"ok": True, "summary": summary, "trades": trades}), 200
+        since_q = (request.args.get("since") or "").strip()
+        closed_since = None
+        if since_q:
+            try:
+                since_day = datetime.strptime(since_q, "%Y-%m-%d").date()
+            except ValueError:
+                return jsonify({"ok": False, "error": "since YYYY-MM-DD olmalı"}), 400
+            closed_since = f"{since_day.isoformat()}T00:00:00+00:00"
+
+        broker_q = (request.args.get("broker") or "").strip().lower() or None
+        if broker_q and broker_q not in ("binance", "fund"):
+            return jsonify({"ok": False, "error": "broker binance|fund olmalı"}), 400
+
+        include_cancelled = True
+        if runtime_config is not None:
+            try:
+                include_cancelled = bool(
+                    runtime_config.get().get("include_cancelled_in_pnl", False)
+                )
+            except Exception:  # noqa: BLE001
+                include_cancelled = False
+        # Query override: ?include_cancelled=0|1
+        q_inc = request.args.get("include_cancelled")
+        if q_inc is not None:
+            include_cancelled = str(q_inc).strip().lower() in ("1", "true", "yes")
+
+        fund_opened_since = None
+        if broker_q == "fund":
+            fund_opened_since = _fund_panel_since_iso(runtime_config)
+
+        if broker_q:
+            trades = position_repo.list_closed(
+                per_page,
+                broker=broker_q,
+                include_cancelled=include_cancelled,
+                offset=offset,
+                closed_since=closed_since,
+                opened_since=fund_opened_since,
+            )
+            total = position_repo.count_closed(
+                broker=broker_q,
+                include_cancelled=include_cancelled,
+                closed_since=closed_since,
+                opened_since=fund_opened_since,
+            )
+            summary = position_repo.pnl_summary(
+                broker=broker_q,
+                include_cancelled=include_cancelled,
+                closed_since=closed_since,
+                opened_since=fund_opened_since,
+            )
+            return jsonify({
+                "ok": True,
+                "broker": broker_q,
+                "include_cancelled": include_cancelled,
+                "since": since_q or None,
+                "fund_panel_since": (
+                    runtime_config.get().get("fund_panel_since")
+                    if broker_q == "fund" and runtime_config is not None else None
+                ),
+                "summary": summary,
+                "trades": trades,
+                "pagination": {
+                    "page": page,
+                    "per_page": per_page,
+                    "total": total,
+                    "total_pages": max(1, (total + per_page - 1) // per_page),
+                },
+            }), 200
+
+        trades = position_repo.list_closed(
+            per_page,
+            include_cancelled=include_cancelled,
+            offset=offset,
+            closed_since=closed_since,
+        )
+        total = position_repo.count_closed(
+            include_cancelled=include_cancelled,
+            closed_since=closed_since,
+        )
+        summary = position_repo.pnl_summary(
+            include_cancelled=include_cancelled,
+            closed_since=closed_since,
+        )
+        summary_by_broker = {
+            "binance": position_repo.pnl_summary(
+                broker="binance", include_cancelled=include_cancelled
+            ),
+            "fund": position_repo.pnl_summary(
+                broker="fund",
+                include_cancelled=include_cancelled,
+                opened_since=_fund_panel_since_iso(runtime_config),
+            ),
+        }
+        return jsonify({
+            "ok": True,
+            "include_cancelled": include_cancelled,
+            "since": since_q or None,
+            "summary": summary,
+            "summary_by_broker": summary_by_broker,
+            "trades": trades,
+            "pagination": {
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+                "total_pages": max(1, (total + per_page - 1) // per_page),
+            },
+        }), 200
 
     @app.get("/api/changelog")
     @login_required
@@ -501,6 +1543,12 @@ def register_routes(
             if isinstance(data, dict) and "token" in data:
                 data = {k: v for k, v in data.items() if k != "token"}
 
+        raw_webhook_text = _raw_body_text_stripped()
+        alert_side_hint = extract_alert_side_hint(raw_webhook_text)
+
         # 3) Use case'e devret; (json_body, http_status) döndür.
-        body, status = process_signal.execute(data)
+        body, status = process_signal.execute(
+            data,
+            alert_side_hint=alert_side_hint,
+        )
         return jsonify(body), status

@@ -44,11 +44,15 @@ class SqlitePositionRepository:
         tp_price: float | None,
         tp_order_id: int | None,
         sl_order_id: int | None,
+        broker: str = "binance",
+        status: str = "OPEN",
+        planned_r: float | None = None,
+        limit_expires_at: str | None = None,
     ) -> int:
         """
         Yeni pozisyon satırı yaz; id döner.
 
-        status başlangıçta 'OPEN' — tracker veya manuel kapatma değiştirir.
+        status başlangıçta 'OPEN' veya 'PENDING' (limit bekliyor).
         """
         conn = self._cf.get()
         with conn:
@@ -56,15 +60,16 @@ class SqlitePositionRepository:
                 """
                 INSERT INTO positions (
                     signal_id, opened_at, symbol_binance, side, timeframe, strategy,
-                    entry_order_id, entry_price, executed_qty,
+                    broker, entry_order_id, entry_price, executed_qty,
                     stop_price, tp_price, tp_order_id, sl_order_id,
-                    status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')
+                    planned_r, limit_expires_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     signal_id, opened_at_iso, symbol_binance, side, timeframe, strategy,
-                    entry_order_id, entry_price, executed_qty,
+                    broker, entry_order_id, entry_price, executed_qty,
                     stop_price, tp_price, tp_order_id, sl_order_id,
+                    planned_r, limit_expires_at, status,
                 ),
             )
             pid = cur.lastrowid
@@ -79,73 +84,299 @@ class SqlitePositionRepository:
                 "executed_qty": executed_qty,
                 "stop_price": stop_price,
                 "tp_price": tp_price,
+                "broker": broker,
+                "status": status,
             },
         )
-        logger.debug("positions.insert id=%s symbol=%s side=%s", pid, symbol_binance, side)
+        logger.debug(
+            "positions.insert id=%s symbol=%s side=%s broker=%s status=%s",
+            pid, symbol_binance, side, broker, status,
+        )
         return int(pid)
 
     # ─────────────────────────────────────────────────────────────────────────
     # OKUMA
     # ─────────────────────────────────────────────────────────────────────────
-    def list_open(self) -> list[OpenPositionRow]:
+    def _row_to_open_position(self, r) -> OpenPositionRow:
+        """sqlite3.Row → OpenPositionRow."""
+        return OpenPositionRow(
+            id=r["id"],
+            symbol_binance=r["symbol_binance"],
+            side=r["side"],
+            timeframe=r["timeframe"],
+            strategy=r["strategy"],
+            entry_price=r["entry_price"],
+            executed_qty=r["executed_qty"],
+            stop_price=r["stop_price"],
+            tp_price=r["tp_price"],
+            tp_order_id=r["tp_order_id"],
+            sl_order_id=r["sl_order_id"],
+            opened_at=r["opened_at"],
+            broker=r["broker"] if "broker" in r.keys() else "binance",
+            status=r["status"],
+            planned_r=r["planned_r"] if "planned_r" in r.keys() else None,
+            limit_expires_at=r["limit_expires_at"] if "limit_expires_at" in r.keys() else None,
+            entry_order_id=r["entry_order_id"],
+        )
+
+    def get_active_by_id(self, position_id: int) -> OpenPositionRow | None:
         """
-        Status='OPEN' tüm pozisyonları döner. Tracker thread bunu periyodik okur.
+        OPEN veya PENDING pozisyonu id ile getir (panel manuel kapatma).
+        Yoksa / zaten kapalıysa None.
         """
         conn = self._cf.get()
-        rows = conn.execute(
+        r = conn.execute(
             """
             SELECT id, symbol_binance, side, timeframe, strategy,
                    entry_price, executed_qty, stop_price, tp_price,
-                   tp_order_id, sl_order_id, opened_at
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
             FROM positions
-            WHERE status = 'OPEN'
-            ORDER BY opened_at ASC
-            """
-        ).fetchall()
-        # sqlite3.Row → OpenPositionRow dataclass'a dönüşüm.
-        return [
-            OpenPositionRow(
-                id=r["id"],
-                symbol_binance=r["symbol_binance"],
-                side=r["side"],
-                timeframe=r["timeframe"],
-                strategy=r["strategy"],
-                entry_price=r["entry_price"],
-                executed_qty=r["executed_qty"],
-                stop_price=r["stop_price"],
-                tp_price=r["tp_price"],
-                tp_order_id=r["tp_order_id"],
-                sl_order_id=r["sl_order_id"],
-                opened_at=r["opened_at"],
-            )
-            for r in rows
-        ]
+            WHERE id = ? AND status IN ('OPEN', 'PENDING')
+            """,
+            (position_id,),
+        ).fetchone()
+        return self._row_to_open_position(r) if r else None
 
-    def list_closed(self, limit: int = 100) -> list[dict]:
+    def list_open(self, broker: str | None = None) -> list[OpenPositionRow]:
         """
-        Kapanmış (status LIKE 'CLOSED%') pozisyonları en yeni kapananlar başta
-        olacak şekilde döner. Web panel "geçmiş işlemler" tablosu bunu okur.
-
-        Her satır dict olarak döner; alan adları panelin beklediği sade isimlerdir
-        (symbol/entry/exit/qty/reason ...).
+        Status='OPEN' pozisyonlar. broker verilirse yalnızca o broker.
+        Tracker thread broker=None ile tümünü okur.
         """
         conn = self._cf.get()
-        rows = conn.execute(
+        sql = """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE status = 'OPEN'
+        """
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        sql += " ORDER BY opened_at ASC"
+        rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_open_position(r) for r in rows]
+
+    def list_pending(self, broker: str | None = None) -> list[OpenPositionRow]:
+        """LIMIT emir bekleyen pozisyonlar (PENDING)."""
+        conn = self._cf.get()
+        sql = """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE status = 'PENDING'
+        """
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        sql += " ORDER BY opened_at ASC"
+        rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_open_position(r) for r in rows]
+
+    def find_pending_by_entry_order(
+        self,
+        entry_order_id: int,
+        *,
+        broker: str | None = "fund",
+    ) -> OpenPositionRow | None:
+        """PENDING pozisyonu entry_order_id (client oid) ile bul."""
+        conn = self._cf.get()
+        sql = """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE status = 'PENDING' AND entry_order_id = ?
+        """
+        params: list = [int(entry_order_id)]
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        sql += " ORDER BY id DESC LIMIT 1"
+        row = conn.execute(sql, params).fetchone()
+        return self._row_to_open_position(row) if row else None
+
+    def find_by_entry_order(
+        self,
+        entry_order_id: int,
+        *,
+        broker: str | None = "fund",
+    ) -> OpenPositionRow | None:
+        """entry_order_id ile son pozisyon (PENDING veya yanlışlıkla CANCELLED)."""
+        conn = self._cf.get()
+        sql = """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE entry_order_id = ?
+        """
+        params: list = [int(entry_order_id)]
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        sql += " ORDER BY id DESC LIMIT 1"
+        row = conn.execute(sql, params).fetchone()
+        return self._row_to_open_position(row) if row else None
+
+    def activate_fund_fill(
+        self,
+        position_id: int,
+        *,
+        entry_price: float,
+        executed_qty: float,
+        stop_price: float | None = None,
+        tp_price: float | None = None,
+        tp_order_id: int | None = None,
+        sl_order_id: int | None = None,
+    ) -> bool:
+        """
+        PENDING → OPEN veya yanlışlıkla CANCELLED kapanmış fund pozisyonunu geri aç.
+        Returns: güncellendi mi.
+        """
+        conn = self._cf.get()
+        with conn:
+            cur = conn.execute(
+                """
+                UPDATE positions
+                SET status = 'OPEN',
+                    entry_price = ?,
+                    executed_qty = ?,
+                    stop_price = COALESCE(?, stop_price),
+                    tp_price = COALESCE(?, tp_price),
+                    tp_order_id = COALESCE(?, tp_order_id),
+                    sl_order_id = COALESCE(?, sl_order_id),
+                    closed_at = NULL,
+                    close_price = NULL,
+                    close_reason = NULL,
+                    pnl_quote = NULL,
+                    pnl_r = NULL
+                WHERE id = ?
+                  AND (
+                    status = 'PENDING'
+                    OR (
+                      status LIKE 'CLOSED%'
+                      AND UPPER(COALESCE(close_reason, '')) IN ('CANCELLED', 'CANCELED')
+                    )
+                  )
+                """,
+                (
+                    entry_price,
+                    executed_qty,
+                    stop_price,
+                    tp_price,
+                    tp_order_id,
+                    sl_order_id,
+                    position_id,
+                ),
+            )
+            updated = cur.rowcount > 0
+        if updated:
+            logger.info(
+                "positions.activate_fund_fill id=%s entry=%s qty=%s stop=%s tp=%s",
+                position_id,
+                entry_price,
+                executed_qty,
+                stop_price,
+                tp_price,
+            )
+        return updated
+
+    def count_active_by_broker(self, broker: str) -> int:
+        """OPEN + PENDING pozisyon sayısı."""
+        conn = self._cf.get()
+        row = conn.execute(
             """
-            SELECT symbol_binance, side, entry_price, close_price, executed_qty,
-                   pnl_quote, pnl_r, close_reason, status, opened_at, closed_at
+            SELECT COUNT(*) AS c FROM positions
+            WHERE broker = ? AND status IN ('OPEN', 'PENDING')
+            """,
+            (broker,),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def activate_pending(
+        self,
+        position_id: int,
+        *,
+        entry_price: float,
+        executed_qty: float,
+        tp_order_id: int | None = None,
+        sl_order_id: int | None = None,
+    ) -> None:
+        """Limit emir doldu → PENDING'den OPEN'a geç."""
+        conn = self._cf.get()
+        with conn:
+            conn.execute(
+                """
+                UPDATE positions
+                SET status = 'OPEN',
+                    entry_price = ?,
+                    executed_qty = ?,
+                    tp_order_id = COALESCE(?, tp_order_id),
+                    sl_order_id = COALESCE(?, sl_order_id)
+                WHERE id = ? AND status = 'PENDING'
+                """,
+                (entry_price, executed_qty, tp_order_id, sl_order_id, position_id),
+            )
+        logger.info(
+            "positions.activate_pending id=%s entry=%s qty=%s",
+            position_id, entry_price, executed_qty,
+        )
+
+    def list_closed(
+        self,
+        limit: int = 100,
+        broker: str | None = None,
+        *,
+        include_cancelled: bool = True,
+        offset: int = 0,
+        closed_since: str | None = None,
+        opened_since: str | None = None,
+    ) -> list[dict]:
+        """
+        Kapanmış pozisyonlar (en yeni önce). broker verilirse yalnızca o broker.
+        include_cancelled=False → CANCELLED / dolmamış limitleri hariç tut.
+        """
+        conn = self._cf.get()
+        sql = """
+            SELECT id, symbol_binance, side, entry_price, close_price, executed_qty,
+                   pnl_quote, pnl_r, close_reason, status, opened_at, closed_at,
+                   broker
             FROM positions
             WHERE status LIKE 'CLOSED%'
-            ORDER BY closed_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-        # sqlite3.Row → panel dostu sözlük. Anahtarları panelin beklediği isimlere çeviriyoruz.
+        """
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        if closed_since:
+            sql += " AND closed_at >= ?"
+            params.append(closed_since)
+        if opened_since:
+            sql += " AND opened_at >= ?"
+            params.append(opened_since)
+        if not include_cancelled:
+            sql += """
+                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
+                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
+            """
+        sql += " ORDER BY closed_at DESC LIMIT ? OFFSET ?"
+        params.extend((limit, max(0, offset)))
+        rows = conn.execute(sql, params).fetchall()
         return [
             {
+                "id": r["id"],
                 "symbol": r["symbol_binance"],
                 "side": r["side"],
+                "broker": r["broker"] or "binance",
                 "entry": r["entry_price"],
                 "exit": r["close_price"],
                 "qty": r["executed_qty"],
@@ -159,26 +390,72 @@ class SqlitePositionRepository:
             for r in rows
         ]
 
-    def pnl_summary(self) -> dict:
-        """
-        Kapanmış işlemlerin PnL özeti — panel üstündeki kart için.
+    def count_closed(
+        self,
+        broker: str | None = None,
+        *,
+        include_cancelled: bool = True,
+        closed_since: str | None = None,
+        opened_since: str | None = None,
+    ) -> int:
+        """Filtrelere uyan kapanmış işlem sayısı."""
+        conn = self._cf.get()
+        sql = "SELECT COUNT(*) AS n FROM positions WHERE status LIKE 'CLOSED%'"
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        if closed_since:
+            sql += " AND closed_at >= ?"
+            params.append(closed_since)
+        if opened_since:
+            sql += " AND opened_at >= ?"
+            params.append(opened_since)
+        if not include_cancelled:
+            sql += """
+                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
+                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
+            """
+        row = conn.execute(sql, params).fetchone()
+        return int(row["n"] if row else 0)
 
-        Rolling window'ları (24s / 7g / 30g) Python tarafında hesaplıyoruz:
-        closed_at ISO-8601 TEXT olduğundan SQLite datetime() ile uyum riskine
-        girmeden datetime.fromisoformat ile güvenli parse ediyoruz.
+    def pnl_summary(
+        self,
+        broker: str | None = None,
+        *,
+        include_cancelled: bool = True,
+        closed_since: str | None = None,
+        opened_since: str | None = None,
+    ) -> dict:
+        """
+        Kapanmış işlemlerin PnL özeti. broker verilirse yalnızca o broker.
+        include_cancelled=False → CANCELLED satırları sayma.
         """
         from datetime import datetime, timedelta, timezone
 
         conn = self._cf.get()
-        rows = conn.execute(
-            """
-            SELECT pnl_quote, closed_at
+        sql = """
+            SELECT pnl_quote, closed_at, close_reason, status
             FROM positions
             WHERE status LIKE 'CLOSED%' AND pnl_quote IS NOT NULL
+        """
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        if closed_since:
+            sql += " AND closed_at >= ?"
+            params.append(closed_since)
+        if opened_since:
+            sql += " AND opened_at >= ?"
+            params.append(opened_since)
+        if not include_cancelled:
+            sql += """
+                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
+                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
             """
-        ).fetchall()
+        rows = conn.execute(sql, params).fetchall()
 
-        # Şu anki zaman (UTC) — pencere sınırlarını buradan geri sayarız.
         now = datetime.now(timezone.utc)
         win_24h = now - timedelta(days=1)
         win_7d = now - timedelta(days=7)
@@ -204,7 +481,6 @@ class SqlitePositionRepository:
             elif pnl < 0:
                 losses += 1
 
-            # closed_at'i parse et; bozuk/eksikse pencere toplamlarına katma.
             closed_at = self._parse_dt(r["closed_at"])
             if closed_at is None:
                 continue
@@ -215,7 +491,6 @@ class SqlitePositionRepository:
             if closed_at >= win_30d:
                 last_30d += pnl
 
-        # win_rate: yalnızca kâr/zarar net olan işlemler üzerinden yüzde (payda 0 → 0.0).
         decided = wins + losses
         win_rate = round((wins / decided) * 100.0, 1) if decided else 0.0
 
@@ -228,6 +503,8 @@ class SqlitePositionRepository:
             "losses": losses,
             "total_trades": total_trades,
             "win_rate": win_rate,
+            "broker": broker or "all",
+            "include_cancelled": include_cancelled,
         }
 
     @staticmethod
@@ -314,23 +591,73 @@ class SqlitePositionRepository:
         logger.debug("positions.close id=%s reason=%s pnl_r=%s",
                      position_id, reason_upper, pnl_r)
 
+    def close_broker_stale_open(
+        self,
+        broker: str,
+        *,
+        before_iso: str | None,
+        closed_at_iso: str,
+        close_reason: str = "STALE_PANEL",
+    ) -> list[int]:
+        """
+        broker için OPEN/PENDING pozisyonları kapat (panel hayalet temizliği).
+
+        before_iso verilirse yalnızca opened_at < before_iso olanlar kapanır.
+        Returns: kapatılan position id listesi.
+        """
+        conn = self._cf.get()
+        sql = (
+            "SELECT id FROM positions WHERE broker = ? "
+            "AND status IN ('OPEN', 'PENDING')"
+        )
+        params: list = [broker]
+        if before_iso:
+            sql += " AND opened_at < ?"
+            params.append(before_iso)
+        rows = conn.execute(sql, params).fetchall()
+        closed_ids: list[int] = []
+        for row in rows:
+            pid = int(row["id"])
+            self.close(
+                pid,
+                closed_at_iso=closed_at_iso,
+                close_price=None,
+                close_reason=close_reason,
+                pnl_quote=None,
+                pnl_r=None,
+            )
+            closed_ids.append(pid)
+        return closed_ids
+
     def close_open_by_symbol(
         self,
         symbol_binance: str,
         *,
         closed_at_iso: str,
         close_reason: str,
+        broker: str | None = None,
     ) -> int:
         """
-        Bir sembolün TÜM açık (status='OPEN') pozisyonlarını kapat (reverse için).
+        Sembolün açık/pending pozisyonlarını kapat (reverse / merge için).
+
+        broker verilirse yalnızca o broker satırları kapanır (Faz 32).
         PnL hesaplanmaz (ters sinyalle erken kapatma); sadece status güncellenir.
         Returns: kapatılan pozisyon sayısı.
         """
         conn = self._cf.get()
-        rows = conn.execute(
-            "SELECT id FROM positions WHERE symbol_binance=? AND status='OPEN'",
-            (symbol_binance,),
-        ).fetchall()
+        if broker:
+            rows = conn.execute(
+                "SELECT id FROM positions WHERE symbol_binance=? AND broker=? "
+                "AND status IN ('OPEN', 'PENDING')",
+                (symbol_binance, broker),
+            ).fetchall()
+        else:
+            # Geri uyumluluk: broker yoksa tüm broker'lar (eski davranış).
+            rows = conn.execute(
+                "SELECT id FROM positions WHERE symbol_binance=? "
+                "AND status IN ('OPEN', 'PENDING')",
+                (symbol_binance,),
+            ).fetchall()
         count = 0
         for r in rows:
             self.close(
@@ -343,7 +670,10 @@ class SqlitePositionRepository:
             )
             count += 1
         if count:
-            logger.debug("close_open_by_symbol %s → %s pozisyon kapatıldı", symbol_binance, count)
+            logger.debug(
+                "close_open_by_symbol %s broker=%s → %s pozisyon kapatıldı",
+                symbol_binance, broker or "*", count,
+            )
         return count
 
     def update_protection_ids(

@@ -9,5 +9,12 @@
   "slippage_accept_pct": 0.4,
   "slippage_max_pct": 1.0,
   "slippage_wait_seconds": 5,
-  "alerts_enabled": true
+  "min_stop_mesafe_pct": 0.4,
+  "alerts_enabled": true,
+  "ayni_yon_ekleme": false,
+  "binance_enabled": false,
+  "fund_enabled": true,
+  "fund_risk_r": 0.5,
+  "fund_symbols": ["DOGEUSDT", "XRPUSDT"],
+  "fund_paper_balance_usdt": 10000.0
 }

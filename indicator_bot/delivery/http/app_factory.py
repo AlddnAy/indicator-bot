@@ -104,6 +104,14 @@ def create_app(settings: Settings | None = None) -> Flask:
         },
     )
 
+    # Günlük risk sayacı (UTC gün sınırları — fon broker kuralları).
+    from indicator_bot.infrastructure.daily_risk_tracker import DailyRiskTracker
+
+    _dr_path = _os.path.join(
+        _os.path.dirname(settings.db_path) or ".", "daily_risk.json"
+    ) if settings.db_path not in (":memory:", "") else "./data/daily_risk.json"
+    daily_risk = DailyRiskTracker(path=_dr_path)
+
     is_futures = settings.trade_mode == "futures"
     if settings.enable_binance:
         if is_futures:
@@ -115,6 +123,21 @@ def create_app(settings: Settings | None = None) -> Flask:
     else:
         order_executor = StubOrderExecutor()
         terminal_probe = BinanceApiProbe(settings)
+
+    # Fon broker (Breakout) — paper/live executor (Faz 33).
+    from indicator_bot.infrastructure.fund.executor import BreakoutFundExecutor
+
+    fund_executor = BreakoutFundExecutor(
+        settings,
+        runtime_config=runtime_config,
+        position_repo=position_repo,
+        daily_risk=daily_risk,
+    )
+
+    from indicator_bot.infrastructure.fund.remote_jobs import FundRemoteJobRepository
+
+    fund_remote_jobs = FundRemoteJobRepository(settings.db_path)
+    fund_executor._remote_jobs = fund_remote_jobs  # noqa: SLF001 — composition root
 
     # Tracker kapanış sorgusu: futures ise futures order query.
     tracker_order_query = query_futures_order if is_futures else query_order
@@ -145,6 +168,8 @@ def create_app(settings: Settings | None = None) -> Flask:
         commentary=commentary,
         runtime_config=runtime_config,
         trade_notifier=_trade_notifier,
+        fund_executor=fund_executor,
+        daily_risk=daily_risk,
     )
     health_uc = GetSystemHealthUseCase(settings, terminal_probe)
 
@@ -209,6 +234,10 @@ def create_app(settings: Settings | None = None) -> Flask:
         price_fetcher=panel_price_fetcher,
         settings=settings,
         user_repo=user_repo,
+        order_executor=order_executor,
+        daily_risk=daily_risk,
+        fund_executor=fund_executor,
+        fund_remote_jobs=fund_remote_jobs,
     )
 
     if settings.enable_binance:
@@ -313,8 +342,50 @@ def create_app(settings: Settings | None = None) -> Flask:
                 position_amt_fn=(get_futures_position_amt if is_futures else None),
                 price_fetcher=_tracker_price_fetcher,
                 ensure_protection_fn=_ensure_protection_fn,
+                daily_risk_tracker=daily_risk,
+                runtime_config=runtime_config,
             )
         else:
             logger.info("Pozisyon tracker başka bir worker'da; bu worker'da başlatılmadı.")
+
+    # Breakout oturum nöbetçisi — yalnız live (sunucu Playwright).
+    # remote/paper: PC worker veya simülasyon; sunucu Chromium gerekmez.
+    _bm = (getattr(settings, "breakout_mode", "paper") or "paper").strip().lower()
+    if _bm == "live" and acquire_singleton("breakout-session-watch"):
+        import os as _os_sess
+
+        from indicator_bot.infrastructure.fund.session_watch import (
+            start_breakout_session_watch,
+        )
+
+        def _sess_notify(text: str) -> None:
+            if settings.telegram_bot_token and settings.telegram_chat_id:
+                send_telegram_message(
+                    bot_token=settings.telegram_bot_token,
+                    chat_id=settings.telegram_chat_id,
+                    text=text,
+                )
+
+        # Sunucuda Chromium yoksa BREAKOUT_SESSION_BROWSER_PROBE=false
+        use_browser = (
+            _os_sess.environ.get("BREAKOUT_SESSION_WATCH_BROWSER", "true")
+            .strip()
+            .lower()
+            not in ("0", "false", "no")
+        )
+        start_breakout_session_watch(
+            settings,
+            notify=_sess_notify,
+            interval_sec=float(
+                _os_sess.environ.get("BREAKOUT_SESSION_WATCH_SEC", "300") or "300"
+            ),
+            use_browser=use_browser,
+        )
+    elif _bm == "live":
+        logger.info("Breakout session watch başka worker'da.")
+    else:
+        logger.info(
+            "Breakout session watch atlandı (BREAKOUT_MODE=%s).", _bm
+        )
 
     return app

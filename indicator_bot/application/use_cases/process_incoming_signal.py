@@ -31,8 +31,14 @@ from indicator_bot.application.ports import (
     SignalRepositoryPort,
 )
 from indicator_bot.application.settings import Settings
+from indicator_bot.domain.broker import BROKER_BINANCE, BROKER_FUND
 from indicator_bot.domain.errors import DomainValidationError
-from indicator_bot.domain.signal import Signal, parse_signal_from_webhook_dict
+from indicator_bot.domain.signal import Signal, TradeSide, parse_signal_from_webhook_dict
+from indicator_bot.domain.signal_coherence import (
+    CoherenceMode,
+    resolve_signal_coherence,
+    side_hint_from_payload,
+)
 
 
 def _error_hint_tr(raw: str | None) -> str | None:
@@ -91,7 +97,10 @@ def _execution_block_for_live(result: OrderExecutionResult) -> dict[str, object]
         }
 
     # Ana emir başarılı; aşağıda TP/SL durumunu özetleyelim.
-    parts = ["Market emri Binance tarafına iletildi."]
+    if getattr(result, "pending", False):
+        parts = [f"Limit emir bekliyor (giriş ~{result.entry_price:g})."]
+    else:
+        parts = ["Market emri Binance tarafına iletildi."]
 
     # OCO veya tek SL durumlarını ayrı ayrı raporla.
     if result.tp_order is not None and result.sl_order is not None:
@@ -163,6 +172,10 @@ class ProcessIncomingSignalUseCase:
     signal_repo: SignalRepositoryPort | None = None
     position_repo: PositionRepositoryPort | None = None
     commentary: PostSignalCommentaryPort | None = None
+    # Fon broker executor (Breakout stub / ileride gerçek API).
+    fund_executor: OrderExecutionPort | None = None
+    # Günlük risk sayacı (fon kuralları + ileride binance).
+    daily_risk: Any | None = None
     # Canlı ayar deposu (panelden değişen kaldıraç/risk/stop/long-short/aç-kapa).
     # None ise eski davranış aynen sürer (geri uyumluluk — testler için).
     runtime_config: "RuntimeConfig | None" = None
@@ -170,7 +183,12 @@ class ProcessIncomingSignalUseCase:
     # None ise bildirim gönderilmez. Kapanış (TP/SL) bildirimini tracker ayrı yapar.
     trade_notifier: Callable[[str], None] | None = None
 
-    def execute(self, raw_json: Any) -> tuple[dict, int]:
+    def execute(
+        self,
+        raw_json: Any,
+        *,
+        alert_side_hint: TradeSide | None = None,
+    ) -> tuple[dict, int]:
         """
         Ham webhook gövdesini alır, (json_body, http_status) döner.
 
@@ -211,6 +229,55 @@ class ProcessIncomingSignalUseCase:
 
         raw_keys = list(raw_json.keys()) if isinstance(raw_json, dict) else []
 
+        coherence_repair: dict[str, object] | None = None
+
+        payload_side_hint = None
+        if isinstance(raw_json, dict):
+            payload_side_hint = side_hint_from_payload(raw_json)
+
+        coherence = self._coherence_gate(
+            signal,
+            alert_side_hint=alert_side_hint,
+            payload_side_hint=payload_side_hint,
+        )
+        signal = coherence.signal
+        if coherence.blocked:
+            reason = coherence.reason or "Sinyal tutarsız."
+            self._save_received_safe(
+                received_at=received_at,
+                signal=signal,
+                raw_payload=raw_json if isinstance(raw_json, dict) else None,
+                accepted=False,
+                rejection_reason=reason,
+                mode=None,
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "coherence": True,
+                "reason": reason,
+                "signal": _signal_to_public_dict(signal),
+            }, 200
+
+        if coherence.repaired:
+            coherence_repair = {
+                "repaired": True,
+                "original_side": coherence.original_side,
+                "corrected_side": signal.side.value,
+                "note": coherence.repair_note,
+            }
+            if self.trade_notifier and self.settings.telegram_bot_token:
+                cfg = self.runtime_config.get() if self.runtime_config else {}
+                if cfg.get("alerts_enabled", True):
+                    try:
+                        self.trade_notifier(
+                            f"🔧 [Sinyal düzeltildi] {signal.symbol_tv} "
+                            f"{coherence.original_side} → {signal.side.value}\n"
+                            f"{coherence.repair_note}"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+
         # ─────────────────────────────────────────────────────────────────────
         # 1b) Canlı ayar kapıları (panel): ana şalter + long/short izni.
         # Kapalıysa sinyal reddedilir (DB'ye 'reddedildi' olarak yazılır, 200 ok:false).
@@ -236,11 +303,26 @@ class ProcessIncomingSignalUseCase:
         )
 
         # ─────────────────────────────────────────────────────────────────────
-        # DRY-RUN AKIŞI
+        # ÇOKLU BROKER AKIŞI (Faz 31)
         # ─────────────────────────────────────────────────────────────────────
-        if not self.settings.enable_binance:
+        broker_results: dict[str, dict] = {}
+        any_live = False
+
+        for broker_id, executor, mode in self._active_brokers():
+            any_live = True
+            broker_results[broker_id] = self._execute_for_broker(
+                broker_id=broker_id,
+                executor=executor,
+                mode=mode,
+                signal=signal,
+                raw_json=raw_json,
+                raw_keys=raw_keys,
+                received_at=received_at,
+            )
+
+        if not any_live:
+            # Hiçbir broker aktif değil → dry-run benzeri kayıt
             mode = "dry_run"
-            # Sinyali DB'ye yaz (mode=dry_run). Pozisyon kaydı yok — emir gerçekleşmedi.
             signal_id = self._save_received_safe(
                 received_at=received_at,
                 signal=signal,
@@ -248,30 +330,69 @@ class ProcessIncomingSignalUseCase:
                 accepted=True,
                 rejection_reason=None,
                 mode=mode,
+                broker=BROKER_BINANCE,
             )
             body = {
                 "ok": True,
                 "mode": mode,
-                "message": "Sinyal alındı; Binance canlı emir kapalı (ENABLE_BINANCE=true ile açılır)",
+                "message": "Sinyal alındı; tüm broker şalterleri kapalı veya Binance devre dışı.",
                 "signal": _signal_to_public_dict(signal),
                 "received_at": received_at,
+                "brokers": broker_results,
                 "execution": {
                     "state": "dry_run",
                     "order_sent": False,
-                    "summary_tr": "Simülasyon: sinyal kaydedildi, borsaya emir gönderilmedi.",
+                    "summary_tr": "Broker şalterleri kapalı — emir gönderilmedi.",
                 },
             }
             if signal_id is not None:
                 body["signal_id"] = signal_id
+            if coherence_repair:
+                body["coherence_repair"] = coherence_repair
             self._schedule_commentary(received_at, signal, mode, None)
             return body, 200
 
-        # ─────────────────────────────────────────────────────────────────────
-        # CANLI EMİR AKIŞI
-        # ─────────────────────────────────────────────────────────────────────
-        mode = "binance_live"
+        body = {
+            "ok": True,
+            "mode": "multi_broker",
+            "signal": _signal_to_public_dict(signal),
+            "received_at": received_at,
+            "brokers": broker_results,
+        }
+        if coherence_repair:
+            body["coherence_repair"] = coherence_repair
+        self._schedule_commentary(received_at, signal, "multi_broker", broker_results)
+        return body, 200
 
-        # Sinyali önce DB'ye yaz (id'yi al) — emir başarısız olsa bile sinyal kaydı kalır.
+    def _active_brokers(self) -> list[tuple[str, OrderExecutionPort, str]]:
+        """
+        Panel şalterlerine göre çalışacak broker listesi.
+
+        Returns: [(broker_id, executor, mode_str), ...]
+        """
+        cfg = self.runtime_config.get() if self.runtime_config else {}
+        out: list[tuple[str, OrderExecutionPort, str]] = []
+
+        if cfg.get("binance_enabled", True) and self.settings.enable_binance:
+            out.append((BROKER_BINANCE, self.order_executor, "binance_live"))
+
+        if cfg.get("fund_enabled", False) and self.fund_executor is not None:
+            out.append((BROKER_FUND, self.fund_executor, "fund_live"))
+
+        return out
+
+    def _execute_for_broker(
+        self,
+        *,
+        broker_id: str,
+        executor: OrderExecutionPort,
+        mode: str,
+        signal: Signal,
+        raw_json: Any,
+        raw_keys: list[str],
+        received_at: str,
+    ) -> dict:
+        """Tek broker için tam emir akışı; sonuç sözlüğü döner."""
         signal_id = self._save_received_safe(
             received_at=received_at,
             signal=signal,
@@ -279,12 +400,11 @@ class ProcessIncomingSignalUseCase:
             accepted=True,
             rejection_reason=None,
             mode=mode,
+            broker=broker_id,
         )
 
-        # Broker'a emri gönder.
-        result = self.order_executor.place_market_order(signal)
+        result = executor.place_market_order(signal)
 
-        # signal_repo'ya emir denemesi sonucunu işaretle.
         if self.signal_repo is not None and signal_id is not None:
             try:
                 self.signal_repo.mark_order_attempt(
@@ -292,15 +412,9 @@ class ProcessIncomingSignalUseCase:
                     succeeded=bool(result.ok),
                     error=result.error if not result.ok else None,
                 )
-            except Exception:  # noqa: BLE001 — DB hatası emir akışını kesmemeli
-                # Sessiz: emir akışı önemli, DB hatasını üst katmana taşımayız.
+            except Exception:  # noqa: BLE001
                 pass
 
-        # ── Reverse veya aynı-yön EKLEME: eski DB pozisyonunu kapat ki tracker
-        # yeni (tek/birleşik) kaydı izlesin, çift OPEN kayıt olmasın.
-        #   - reverse  → eski Binance'te kapandı (executor), DB'de REVERSED
-        #   - ekleme   → eski Binance'te yeni emre birleşti, DB'de MERGED; aşağıda
-        #                birleşmiş pozisyon güncel miktar/stop/TP ile yeniden yazılır
         _merge_close = getattr(result, "added_to_existing", False)
         if (
             result.ok
@@ -309,17 +423,19 @@ class ProcessIncomingSignalUseCase:
             and result.symbol_binance
         ):
             try:
+                # Yalnızca bu broker'ın DB satırlarını kapat — Binance reverse
+                # fon (fund) kaydını silmesin (Faz 32 broker-scoped).
                 self.position_repo.close_open_by_symbol(
                     result.symbol_binance,
                     closed_at_iso=received_at,
                     close_reason="MERGED" if _merge_close else "REVERSED",
+                    broker=broker_id,
                 )
             except Exception:  # noqa: BLE001
                 pass
 
-        # Emir başarılıysa pozisyonu DB'ye yaz.
-        # skipped=True ise (aynı yönde zaten açık) yeni pozisyon AÇILMADI → kaydetme.
         position_id: int | None = None
+        pending = getattr(result, "pending", False)
         if (
             result.ok
             and not getattr(result, "skipped", False)
@@ -331,32 +447,32 @@ class ProcessIncomingSignalUseCase:
                 opened_at=received_at,
                 signal=signal,
                 result=result,
+                broker=broker_id,
+                status="PENDING" if pending else "OPEN",
             )
 
-        # Yanıt gövdesini hazırla.
-        body = result.as_dict()
-        body["mode"] = mode
-        body["signal"] = _signal_to_public_dict(signal)
-        body["received_at"] = received_at
-        body["execution"] = _execution_block_for_live(result)
+        block = _execution_block_for_live(result)
+        self._notify_trade(signal, result, broker_id=broker_id)
+
+        out: dict = {
+            "mode": mode,
+            "execution": block,
+            "result": result.as_dict(),
+        }
         if signal_id is not None:
-            body["signal_id"] = signal_id
+            out["signal_id"] = signal_id
         if position_id is not None:
-            body["position_id"] = position_id
-        # İşlem açılış/başarısızlık bildirimi (Telegram). Kapanış bildirimini tracker yapar.
-        self._notify_trade(signal, result)
+            out["position_id"] = position_id
+        return out
 
-        # 2xx: webhook teslimi başarılı sayılsın (ngrok/TV "Bad Gateway" göstermesin). Hata JSON'da ok: false.
-        status = 200
-        self._schedule_commentary(received_at, signal, mode, result.as_dict())
-        return body, status
-
-    def _notify_trade(self, signal: Signal, result: OrderExecutionResult) -> None:
+    def _notify_trade(
+        self, signal: Signal, result: OrderExecutionResult, *, broker_id: str = "binance"
+    ) -> None:
         """İşlem açıldı/açılamadı bilgisini Telegram'a yolla (notifier varsa)."""
         if self.trade_notifier is None:
             return
         try:
-            self.trade_notifier(_format_trade_open_message(signal, result))
+            self.trade_notifier(_format_trade_open_message(signal, result, broker_id=broker_id))
         except Exception:  # noqa: BLE001 — bildirim hatası emir akışını etkilemesin
             pass
 
@@ -410,6 +526,32 @@ class ProcessIncomingSignalUseCase:
             return "SHORT sinyalleri panelden kapalı."
         return None
 
+    def _coherence_gate(
+        self,
+        signal: Signal,
+        *,
+        alert_side_hint: TradeSide | None = None,
+        payload_side_hint: TradeSide | None = None,
+    ):
+        """Mesdicator yön tutarlılığı — off / strict / repair."""
+        from indicator_bot.domain.signal_coherence import resolve_signal_coherence
+
+        mode: CoherenceMode = "repair"
+        if self.runtime_config is not None:
+            cfg = self.runtime_config.get()
+            if not cfg.get("signal_coherence_check", True):
+                mode = "off"
+            else:
+                raw_mode = str(cfg.get("signal_coherence_mode", "repair")).strip().lower()
+                if raw_mode in ("off", "strict", "repair"):
+                    mode = raw_mode  # type: ignore[assignment]
+        return resolve_signal_coherence(
+            signal,
+            mode=mode,
+            alert_side_hint=alert_side_hint,
+            payload_side_hint=payload_side_hint,
+        )
+
     # ─────────────────────────────────────────────────────────────────────────
     # Yardımcılar — DB hatalarını izole etmek için
     # ─────────────────────────────────────────────────────────────────────────
@@ -422,6 +564,7 @@ class ProcessIncomingSignalUseCase:
         accepted: bool,
         rejection_reason: str | None,
         mode: str | None,
+        broker: str = "binance",
     ) -> int | None:
         """
         signal_repo None'sa atlar; varsa save_received çağırır.
@@ -437,6 +580,7 @@ class ProcessIncomingSignalUseCase:
                 accepted=accepted,
                 rejection_reason=rejection_reason,
                 mode=mode,
+                broker=broker,
             )
         except Exception:  # noqa: BLE001
             return None
@@ -448,6 +592,8 @@ class ProcessIncomingSignalUseCase:
         opened_at: str,
         signal: Signal,
         result: OrderExecutionResult,
+        broker: str = "binance",
+        status: str = "OPEN",
     ) -> int | None:
         """position_repo varsa pozisyonu yaz; hata olursa None dön."""
         if self.position_repo is None:
@@ -456,7 +602,6 @@ class ProcessIncomingSignalUseCase:
             return self.position_repo.save_opened(
                 signal_id=signal_id,
                 opened_at_iso=opened_at,
-                # symbol_binance executor'dan geliyor (Clean Arch — application konvert etmez).
                 symbol_binance=result.symbol_binance or signal.symbol_tv,
                 side=signal.side.value,
                 timeframe=signal.timeframe,
@@ -468,6 +613,10 @@ class ProcessIncomingSignalUseCase:
                 tp_price=result.tp_price,
                 tp_order_id=result.tp_order,
                 sl_order_id=result.sl_order,
+                broker=broker,
+                status=status,
+                planned_r=getattr(result, "planned_r", None),
+                limit_expires_at=getattr(result, "limit_expires_at", None),
             )
         except Exception:  # noqa: BLE001
             return None
@@ -489,7 +638,9 @@ class ProcessIncomingSignalUseCase:
         )
 
 
-def _format_trade_open_message(signal: Signal, result: OrderExecutionResult) -> str:
+def _format_trade_open_message(
+    signal: Signal, result: OrderExecutionResult, *, broker_id: str = "binance"
+) -> str:
     """
     İşlem açılış bildirimi (Telegram) — Türkçe, tek/çok satır.
 
@@ -502,16 +653,25 @@ def _format_trade_open_message(signal: Signal, result: OrderExecutionResult) -> 
     """
     side = signal.side.value
     sym = result.symbol_binance or signal.symbol_tv
+    broker_tag = f"[{broker_id.upper()}] "
 
     if not result.ok:
-        return f"❌ {side} {sym} açılamadı: {result.error or 'bilinmeyen hata'}"
+        return f"❌ {broker_tag}{side} {sym} açılamadı: {result.error or 'bilinmeyen hata'}"
+
+    if getattr(result, "pending", False):
+        pr = getattr(result, "planned_r", None)
+        pr_txt = f" | hedef {pr:g}R" if pr is not None else ""
+        return (
+            f"⏳ {broker_tag}LIMIT bekliyor {side} {sym} "
+            f"@ {result.entry_price:g}{pr_txt}"
+        )
 
     # Aynı yönde zaten açık pozisyon vardı → yeni emir açılmadı (atlandı).
     if getattr(result, "skipped", False):
-        return f"ℹ️ {sym}: {result.error or 'zaten aynı yönde pozisyon açık, atlandı.'}"
+        return f"ℹ️ {broker_tag}{sym}: {result.error or 'zaten aynı yönde pozisyon açık, atlandı.'}"
 
     emoji = "🟢" if side == "LONG" else "🔴"
-    lines = [f"{emoji} {side} {sym} açıldı"]
+    lines = [f"{emoji} {broker_tag}{side} {sym} açıldı"]
     # Ters sinyal → eski pozisyon kapatıldı, yeni yönde açıldı.
     if getattr(result, "reversed_from", None):
         lines[0] = f"🔄 {sym}: {result.reversed_from} kapatıldı → {side} açıldı"
@@ -528,6 +688,8 @@ def _format_trade_open_message(signal: Signal, result: OrderExecutionResult) -> 
         detay.append(f"TP {result.tp_price:g}")
     if result.volume is not None:
         detay.append(f"Miktar {result.volume:g}")
+    if getattr(result, "planned_r", None) is not None:
+        detay.append(f"Hedef {result.planned_r:g}R")
     if detay:
         lines.append(" | ".join(detay))
 

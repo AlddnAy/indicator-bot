@@ -30,7 +30,7 @@ DEFAULTS: dict = {
     "default_tp_r": 2.0,         # Sinyalde tp_r yoksa bu kullanılır.
     "futures_leverage": 5,       # Futures kaldıraç (x).
     # ── Slippage koruması (indikatör 'entry' verince) ──────────────────────
-    "slippage_accept_pct": 0.4,   # Bu kadar sapmaya kadar HEMEN al (tanınmayan timeframe için taban).
+    "slippage_accept_pct": 0.1,   # Faz 31: %0.1'e kadar MARKET; üstü LIMIT emir.
     "slippage_max_pct": 1.0,      # Bu sapmanın üstündeyse işlemi ATLA.
     "slippage_wait_seconds": 5,   # accept-max arası: gir çizgisine dönmesi için bekleme (sn).
     # Stop entry'ye bu %'den yakınsa işlemi AÇMA (dar stop → açılış spike'ı stop'u geçer).
@@ -40,6 +40,22 @@ DEFAULTS: dict = {
     # Aynı sembolde aynı yönde ikinci sinyal gelince: True → pozisyona EKLE
     # (miktar artar, stop/TP yeni sinyalle güncellenir); False → atla (varsayılan).
     "ayni_yon_ekleme": False,
+    # ── Çoklu broker şalterleri (Faz 31) ───────────────────────────────────
+    "binance_enabled": True,   # Binance futures işlem açık mı?
+    "fund_enabled": False,     # Fon broker (Breakout) açık mı?
+    "fund_risk_r": 0.5,        # Fund risk %: 1.0=%1, 0.7=%0.7, 0.5=%0.5 (sinyal risk_yuzde yok)
+    # Paper mod sanal bakiye (USDT) — risk boyutlandırma için.
+    "fund_paper_balance_usdt": 10000.0,
+    # Fon'da işlem açılacak coinler. Havuz: DOGE/XRP/AVAX/HYPE/LINK/GRAM/TAO/ZEC.
+    "fund_symbols": ["DOGEUSDT", "XRPUSDT"],
+    # CANCELLED (dolmamış limit) geçmiş + PnL özetine dahil edilsin mi?
+    "include_cancelled_in_pnl": False,
+    # Fon paneli: bu tarihten (YYYY-MM-DD) önce açılan fund işlemleri gizlenir.
+    "fund_panel_since": "2026-07-21",
+    # Mesdicator: islem vs entry/stop/tp + alarm adı tutarlılık kontrolü.
+    "signal_coherence_check": True,
+    # off | strict (reddet) | repair (seviyelere güven, islem düzelt)
+    "signal_coherence_mode": "repair",
 }
 
 # Alan doğrulama kuralları: (tip, min, max). bool'lar ayrı ele alınır.
@@ -52,10 +68,19 @@ _NUMERIC_BOUNDS = {
     "slippage_max_pct": (0.0, 10.0),
     "slippage_wait_seconds": (0, 60),
     "min_stop_mesafe_pct": (0.0, 10.0),
+    "fund_risk_r": (0.5, 2.0),
+    "fund_paper_balance_usdt": (100.0, 10_000_000.0),
 }
-_BOOL_FIELDS = ("trading_enabled", "allow_long", "allow_short", "alerts_enabled", "ayni_yon_ekleme")
+_BOOL_FIELDS = (
+    "trading_enabled", "allow_long", "allow_short", "alerts_enabled",
+    "ayni_yon_ekleme", "binance_enabled", "fund_enabled",
+    "include_cancelled_in_pnl", "signal_coherence_check",
+)
 # Tam sayı tutulacak alanlar (diğer numerikler float).
 _INT_FIELDS = ("futures_leverage", "slippage_wait_seconds")
+# Liste alanları (ayrı doğrulama).
+_LIST_FIELDS = ("fund_symbols",)
+_COHERENCE_MODE_FIELD = "signal_coherence_mode"
 
 
 class RuntimeConfig:
@@ -112,6 +137,20 @@ class RuntimeConfig:
                 continue  # bilinmeyen alanı yok say
             if key in _BOOL_FIELDS:
                 clean[key] = _coerce_bool(raw)
+            elif key in _LIST_FIELDS:
+                if key == "fund_symbols":
+                    from indicator_bot.infrastructure.fund.symbol_allowlist import (
+                        coerce_fund_symbols,
+                    )
+                    coerced = coerce_fund_symbols(raw)
+                    if coerced is not None:
+                        clean[key] = coerced
+            elif key == _COHERENCE_MODE_FIELD:
+                v = str(raw).strip().lower()
+                from indicator_bot.domain.signal_coherence import COHERENCE_MODES
+
+                if v in COHERENCE_MODES:
+                    clean[key] = v
             elif key in _NUMERIC_BOUNDS:
                 lo, hi = _NUMERIC_BOUNDS[key]
                 val = _coerce_number(raw)

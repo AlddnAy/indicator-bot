@@ -11,6 +11,10 @@ Cooldown:
     - Settings.alert_cooldown_minutes (varsayılan 30) içinde aynı kind tekrarlanmaz.
     - Event tablosundan son atımı sorgulayıp karşılaştırırız.
 
+Startup grace:
+    - Settings.alert_startup_grace_minutes (varsayılan 10) boyunca yakınlık uyarıları
+      (approaching_tp/sl, stagnant_near_sl) gönderilmez — bot açılışında spam önlenir.
+
 Yaşam döngüsü:
     - app_factory.py içinde singleton kilit kontrolü sonrası start() çağrılır.
     - Thread daemon=True olduğu için bot kapanırsa o da kapanır.
@@ -165,6 +169,9 @@ class PositionTracker:
     repo + sahte fiyat fonksiyonu inject edilebilir.
     """
 
+    # Fund: stop/tp yoksa girişten ±%1 (panel pnl_pct ile uyumlu).
+    _FUND_DEFAULT_TP_SL_PCT = 1.0
+
     def __init__(
         self,
         settings: Settings,
@@ -182,6 +189,8 @@ class PositionTracker:
         # None ise özellik KAPALI (mevcut davranış aynen korunur — spot/dry-run).
         # İmza: ensure_protection_fn(row, need_tp, need_sl) -> dict | None.
         ensure_protection_fn=None,
+        daily_risk_tracker=None,
+        runtime_config=None,
     ) -> None:
         self._settings = settings
         self._repo = position_repo
@@ -190,8 +199,12 @@ class PositionTracker:
         self._order_query = order_query
         self._position_amt_fn = position_amt_fn
         self._ensure_protection_fn = ensure_protection_fn
+        self._daily_risk = daily_risk_tracker
+        # Panel fund_risk_r (1.0 / 0.7) — kapanışta DailyRiskTracker'a iletilir.
+        self._runtime = runtime_config
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._tracker_started_at: datetime | None = None
 
     # ─────────────────────────────────────────────────────────────────────────
     # Yaşam döngüsü
@@ -202,6 +215,7 @@ class PositionTracker:
             logger.debug("PositionTracker zaten çalışıyor.")
             return
         self._stop_event.clear()
+        self._tracker_started_at = datetime.now(timezone.utc)
         self._thread = threading.Thread(
             target=self._run,
             name="position-tracker",
@@ -233,29 +247,241 @@ class PositionTracker:
     def _tick(self) -> None:
         """
         Bir döngü adımı:
-            1) Açık pozisyonları al
-            2) Sembolleri batch fiyat çek
-            3) Her pozisyon için state machine + cooldown + uyarı
+            1) PENDING limit emirleri kontrol et (dolum / iptal)
+            2) Açık pozisyonları al
+            3) Sembolleri batch fiyat çek
+            4) Her pozisyon için state machine + cooldown + uyarı
         """
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+
+        # ── PENDING limit emirler (Faz 31/33) ─────────────────────────────
+        try:
+            pending_rows = self._repo.list_pending()
+        except Exception:  # noqa: BLE001
+            pending_rows = []
+
+        # Fon paper dolum için fiyat lazım — pending sembollerini de çek.
+        pending_symbols = {
+            r.symbol_binance for r in pending_rows
+            if r.symbol_binance and getattr(r, "broker", "binance") == "fund"
+        }
+        fund_prices: dict = {}
+        if pending_symbols:
+            try:
+                fund_prices = self._price_fetcher(
+                    self._settings.binance_base_url, pending_symbols
+                ) or {}
+            except Exception:  # noqa: BLE001
+                fund_prices = {}
+
+        for prow in pending_rows:
+            try:
+                self._process_pending_row(prow, now_dt, now_iso, prices=fund_prices)
+            except Exception:  # noqa: BLE001
+                logger.exception("PENDING tick hatası position=%s", prow.id)
+
         rows = self._repo.list_open()
         if not rows:
             return
 
         symbols = {row.symbol_binance for row in rows if row.symbol_binance}
-        # Fiyat alınamasa bile devam ET — futures KAPANIŞ algılaması pozisyon
-        # sorgusuyla çalışır (fiyat gerekmez). Fiyat sadece yaklaşma uyarıları için.
-        # Eskiden 'if not prices: return' tüm tick'i atlıyordu → kapanış bildirimi
-        # hiç gitmiyordu (price_poller hatasında). Artık prices boşsa da işliyoruz.
         try:
             prices = self._price_fetcher(self._settings.binance_base_url, symbols)
-        except Exception:  # noqa: BLE001 — fiyat hatası kapanış algılamayı engellemesin
+        except Exception:  # noqa: BLE001
             prices = {}
-
-        now_dt = datetime.now(timezone.utc)
-        now_iso = now_dt.isoformat()
 
         for row in rows:
             self._process_row(row, prices or {}, now_dt, now_iso)
+
+    def _process_pending_row(
+        self,
+        row: OpenPositionRow,
+        now_dt: datetime,
+        now_iso: str,
+        *,
+        prices: dict | None = None,
+    ) -> None:
+        """
+        LIMIT emir bekleyen pozisyon (PENDING):
+            - Binance: order_query FILLED/CANCELED
+            - Fund paper: fiyat entry'ye değdi → simüle dolum (Faz 33)
+            - Fund live: Breakout get_order (client path hazırsa)
+            - Süre doldu (limit_expires_at) → iptal
+        """
+        # GTD süresi doldu mu?
+        exp = _parse_iso(row.limit_expires_at) if row.limit_expires_at else None
+        if exp is not None and now_dt >= exp:
+            self._repo.close(
+                row.id,
+                closed_at_iso=now_iso,
+                close_price=None,
+                close_reason="CANCELLED",
+                pnl_quote=None,
+                pnl_r=None,
+            )
+            # Remote kuyrukta bekleyen job da ölsün (aksi halde saatler sonra Breakout'a basılır).
+            broker = getattr(row, "broker", "binance") or "binance"
+            if broker == "fund" and row.entry_order_id is not None:
+                try:
+                    from indicator_bot.infrastructure.fund.remote_jobs import (
+                        FundRemoteJobRepository,
+                    )
+
+                    n = FundRemoteJobRepository(
+                        self._settings.db_path
+                    ).cancel_pending_by_client_order_id(
+                        row.entry_order_id,
+                        reason=(
+                            f"PENDING GTD doldu position={row.id} "
+                            f"expires={row.limit_expires_at}"
+                        ),
+                    )
+                    if n:
+                        logger.info(
+                            "PENDING GTD → fund job iptal position=%s jobs=%s",
+                            row.id,
+                            n,
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "PENDING GTD sonrası fund job iptal edilemedi position=%s",
+                        row.id,
+                    )
+            logger.info("PENDING süresi doldu → iptal position=%s", row.id)
+            return
+
+        broker = getattr(row, "broker", "binance") or "binance"
+        if broker == "fund":
+            self._process_fund_pending(row, now_dt, now_iso, prices=prices or {})
+            return
+
+        oid = row.entry_order_id
+        if oid is None:
+            return
+
+        if self._order_query is None:
+            return
+
+        order_data = self._order_query(self._settings, row.symbol_binance, int(oid))
+        if not order_data:
+            return
+
+        status = str(order_data.get("status") or "").upper()
+        if status == "FILLED":
+            try:
+                avg = float(order_data.get("avgPrice") or row.entry_price or 0)
+            except (TypeError, ValueError):
+                avg = row.entry_price
+            try:
+                qty = float(order_data.get("executedQty") or row.executed_qty or 0)
+            except (TypeError, ValueError):
+                qty = row.executed_qty
+
+            tp_id: int | None = None
+            sl_id: int | None = None
+            if self._ensure_protection_fn is not None:
+                need_tp = bool(row.tp_price)
+                need_sl = bool(row.stop_price)
+                try:
+                    res = self._ensure_protection_fn(row, need_tp, need_sl)
+                    if isinstance(res, dict):
+                        tp_id = res.get("tp_id")
+                        sl_id = res.get("sl_id")
+                except Exception:  # noqa: BLE001
+                    logger.exception("PENDING dolum sonrası koruma hatası id=%s", row.id)
+
+            self._repo.activate_pending(
+                row.id,
+                entry_price=avg or row.entry_price or 0.0,
+                executed_qty=qty or row.executed_qty or 0.0,
+                tp_order_id=tp_id,
+                sl_order_id=sl_id,
+            )
+            logger.info(
+                "PENDING → OPEN: position=%s symbol=%s fill=%s qty=%s",
+                row.id, row.symbol_binance, avg, qty,
+            )
+            if self._settings.telegram_bot_token and self._settings.telegram_chat_id:
+                self._notifier(
+                    bot_token=self._settings.telegram_bot_token,
+                    chat_id=self._settings.telegram_chat_id,
+                    text=(
+                        f"✅ LIMIT doldu {row.symbol_binance} {row.side} "
+                        f"@ {avg:g} — koruma kuruluyor."
+                    ),
+                )
+            return
+
+        if status in ("CANCELED", "EXPIRED", "REJECTED"):
+            self._repo.close(
+                row.id,
+                closed_at_iso=now_iso,
+                close_price=None,
+                close_reason="CANCELLED",
+                pnl_quote=None,
+                pnl_r=None,
+            )
+            logger.info("PENDING emir %s → iptal position=%s", status, row.id)
+
+    def _process_fund_pending(
+        self,
+        row: OpenPositionRow,
+        now_dt: datetime,
+        now_iso: str,
+        *,
+        prices: dict,
+    ) -> None:
+        """
+        Fon PENDING (Breakout paper / live / remote).
+
+        paper  → Binance mark fiyatı entry'ye değdi → OPEN (simüle dolum).
+        remote/live → fiyatla OPEN YAPMA; PC worker / Playwright başarısı gerekir.
+                      (Aksi halde PC kapalıyken sahte Fund pozisyonları açılır.)
+        """
+        mode = (
+            getattr(self._settings, "breakout_mode", None) or "paper"
+        ).strip().lower()
+        if mode in ("remote", "live"):
+            return
+
+        entry = row.entry_price
+        if entry is None:
+            return
+        px = prices.get(row.symbol_binance)
+        if px is None:
+            return
+        try:
+            px = float(px)
+        except (TypeError, ValueError):
+            return
+
+        is_long = str(row.side).upper() == "LONG"
+        # LONG limit: fiyat entry'ye düştü/altı → dolum; SHORT: entry'ye çıktı/üstü.
+        filled = (px <= float(entry)) if is_long else (px >= float(entry))
+        if not filled:
+            return
+
+        self._repo.activate_pending(
+            row.id,
+            entry_price=float(entry),
+            executed_qty=float(row.executed_qty or 0.0),
+            tp_order_id=None,
+            sl_order_id=None,
+        )
+        logger.info(
+            "Fon PENDING → OPEN (paper fill): position=%s %s @%s mark=%s",
+            row.id, row.symbol_binance, entry, px,
+        )
+        if self._settings.telegram_bot_token and self._settings.telegram_chat_id:
+            self._notifier(
+                bot_token=self._settings.telegram_bot_token,
+                chat_id=self._settings.telegram_chat_id,
+                text=(
+                    f"✅ [FUND] LIMIT doldu {row.symbol_binance} {row.side} "
+                    f"@ {float(entry):g} (paper/sim)."
+                ),
+            )
 
     def _process_row(
         self,
@@ -273,17 +499,16 @@ class PositionTracker:
         # ── 0) KAPANIŞ ALGILAMA ───────────────────────────────────────────
         # Spot: TP/SL order FILLED mi. Futures: pozisyon miktarı 0 mı (sebep
         # anlık fiyattan çıkarılır). Kapandıysa kaydet + Telegram bildir.
+        # Fund paper: fiyat TP/SL'ye değdi mi (Breakout API yok).
         closure = self._detect_closure(row, now_price)
         if closure is not None:
             reason, fill_price = closure
             self._handle_closure(row, reason, fill_price, now_dt, now_iso)
             return  # Kapandı → uyarıya gerek yok.
 
-        # ── KORUMA NÖBETÇİSİ ──────────────────────────────────────────────
-        # Pozisyon hâlâ açık → eksik TP/SL emri varsa kurmayı dene. Fiyattan
-        # bağımsız çalışır (koruma kurmak için anlık fiyat gerekmez), bu yüzden
-        # aşağıdaki 'fiyat yoksa dön' kontrolünden ÖNCE çağrılır.
-        self._ensure_protection_guard(row, now_iso)
+        # ── KORUMA NÖBETÇİSİ (yalnızca Binance) ───────────────────────────
+        if getattr(row, "broker", "binance") != "fund":
+            self._ensure_protection_guard(row, now_iso)
 
         if now_price is None or now_price <= 0:
             # Fiyat yoksa uyarı üretemeyiz (kapanışı yukarıda zaten kontrol ettik).
@@ -318,7 +543,7 @@ class PositionTracker:
         # Fiyat SL'ye yakın bölgede mi? Giriş/çıkışı işaretleyip bölgede ne
         # kadar kaldığımızı ölçeriz.
         in_sl_zone = kind == "approaching_sl"
-        self._track_sl_zone(row, in_sl_zone, now_dt, now_iso)
+        just_entered_sl = self._track_sl_zone(row, in_sl_zone, now_iso)
 
         if in_sl_zone:
             minutes = self._minutes_in_sl_zone(row, now_dt)
@@ -332,11 +557,14 @@ class PositionTracker:
                     minutes_in_zone=minutes,
                 )
 
-        if kind is None:
-            return  # Yaklaşma uyarısı yok.
+        in_tp_zone = kind == "approaching_tp"
+        just_entered_tp = self._track_tp_zone(row, in_tp_zone, now_iso)
 
-        # ── Yaklaşma uyarısı (approaching_tp / approaching_sl) ─────────────
-        self._emit_alert(pos, kind, now_price, now_dt, now_iso)
+        # Yakınlık uyarısı yalnızca bölgeye İLK girişte (30 dk tekrar spam yok).
+        if kind == "approaching_sl" and just_entered_sl:
+            self._emit_alert(pos, kind, now_price, now_dt, now_iso)
+        elif kind == "approaching_tp" and just_entered_tp:
+            self._emit_alert(pos, kind, now_price, now_dt, now_iso)
 
     # ─────────────────────────────────────────────────────────────────────────
     # Koruma nöbetçisi — açık pozisyonun eksik TP/SL emirlerini kur
@@ -407,6 +635,18 @@ class PositionTracker:
         minutes_in_zone: int | None = None,
     ) -> None:
         """Cooldown geçtiyse uyarıyı Telegram'a gönder + event olarak yaz."""
+        if not self._alerts_enabled():
+            return
+
+        if kind in ("approaching_tp", "approaching_sl", "stagnant_near_sl"):
+            grace = int(getattr(self._settings, "alert_startup_grace_minutes", 0) or 0)
+            if (
+                grace > 0
+                and self._tracker_started_at is not None
+                and (now_dt - self._tracker_started_at) < timedelta(minutes=grace)
+            ):
+                return
+
         last = self._repo.last_event_at(pos.id, kind)
         if _is_cooldown_active(last, self._settings.alert_cooldown_minutes, now_dt):
             return
@@ -444,34 +684,72 @@ class PositionTracker:
     # ─────────────────────────────────────────────────────────────────────────
     # SL bölgesi giriş/çıkış takibi (stagnant_near_sl için süre ölçümü)
     # ─────────────────────────────────────────────────────────────────────────
+    def _alerts_enabled(self) -> bool:
+        if self._runtime is None:
+            return True
+        try:
+            return bool(self._runtime.get().get("alerts_enabled", True))
+        except Exception:  # noqa: BLE001
+            return True
+
     def _track_sl_zone(
         self,
         row: OpenPositionRow,
         in_zone: bool,
-        now_dt: datetime,
         now_iso: str,
-    ) -> None:
+    ) -> bool:
         """
         SL bölgesine giriş/çıkışı işaretle (Telegram'a GİTMEZ — iç sayaç).
 
-        - Bölgeye yeni girdiyse: 'sl_zone_enter' event'i yaz (giriş zamanı).
-        - Bölgeden çıktıysa: 'sl_zone_exit' event'i yaz (sayaç sıfırlanır).
-        Böylece bölgede ne kadar süredir bekliyor sorusunu cevaplayabiliriz.
+        Returns True yalnızca bu tick'te bölgeye yeni girildiyse.
         """
-        enter = self._repo.last_event_at(row.id, "sl_zone_enter")
-        exit_ = self._repo.last_event_at(row.id, "sl_zone_exit")
+        return self._track_proximity_zone(
+            row, in_zone, now_iso, enter_kind="sl_zone_enter", exit_kind="sl_zone_exit"
+        )
+
+    def _track_tp_zone(
+        self,
+        row: OpenPositionRow,
+        in_zone: bool,
+        now_iso: str,
+    ) -> bool:
+        """TP yakınlık bölgesi — giriş/çıkış (Telegram yalnızca ilk girişte)."""
+        return self._track_proximity_zone(
+            row,
+            in_zone,
+            now_iso,
+            enter_kind="tp_zone_enter",
+            exit_kind="tp_zone_exit",
+        )
+
+    def _track_proximity_zone(
+        self,
+        row: OpenPositionRow,
+        in_zone: bool,
+        now_iso: str,
+        *,
+        enter_kind: str,
+        exit_kind: str,
+    ) -> bool:
+        enter = self._repo.last_event_at(row.id, enter_kind)
+        exit_ = self._repo.last_event_at(row.id, exit_kind)
         active = self._zone_active(enter, exit_)
 
         if in_zone and not active:
             self._repo.add_event(
-                row.id, at_iso=now_iso, kind="sl_zone_enter",
-                detail={"entered": True}, sent_to_telegram=False,
+                row.id,
+                at_iso=now_iso,
+                kind=enter_kind,
+                detail={"entered": True},
+                sent_to_telegram=False,
             )
-        elif (not in_zone) and active:
+            return True
+        if (not in_zone) and active:
             self._repo.add_event(
-                row.id, at_iso=now_iso, kind="sl_zone_exit",
+                row.id, at_iso=now_iso, kind=exit_kind,
                 detail=None, sent_to_telegram=False,
             )
+        return False
 
     @staticmethod
     def _zone_active(enter_iso: str | None, exit_iso: str | None) -> bool:
@@ -510,13 +788,32 @@ class PositionTracker:
         """
         Pozisyon kapandı mı? (reason, fill_price) döndür; açıksa None.
 
-        İki yöntem:
-          - FUTURES (position_amt_fn verilmiş): pozisyon miktarı 0 ise kapanmış.
-            Kapanış sebebi (TP/SL) anlık fiyatın hangi seviyeye yakın olduğundan çıkarılır.
-            (Algo emirler eski order endpoint'inde görünmediği için pozisyon-bazlı şart.)
-          - SPOT (varsayılan): TP/SL order'ları FILLED mi diye sorgula.
-        Dry-run / anahtar yoksa None.
+        - FUND: fiyat TP/SL'ye değdi mi (paper / API yokken).
+        - FUTURES: pozisyon miktarı 0.
+        - SPOT: TP/SL order FILLED.
         """
+        # Fon broker: mark fiyat TP/SL (paper + remote).
+        # Remote'da Breakout gerçek kaynak olsa da panel/DB senkronu için
+        # fiyat seviyesi veya %1 eşiği ile kapat (worker yedek kalır).
+        if getattr(row, "broker", "binance") == "fund":
+            if now_price is None or now_price <= 0:
+                return None
+            from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
+
+            sl, tp = fund_effective_stop_tp(
+                row.entry_price,
+                row.side,
+                row.stop_price,
+                row.tp_price,
+                pct=self._FUND_DEFAULT_TP_SL_PCT,
+            )
+            hit = self._detect_closure_fund_price_levels(
+                row.side, sl, tp, float(now_price)
+            )
+            if hit is not None:
+                return hit
+            return self._detect_closure_fund_pct(row, float(now_price))
+
         # Anahtar yoksa (dry-run) sorgu yapılamaz.
         if not (self._settings.binance_api_key and self._settings.binance_api_secret):
             return None
@@ -548,6 +845,76 @@ class PositionTracker:
             if status == "FILLED":
                 return reason, self._fill_price(data)
         return None
+
+    @classmethod
+    def _resolve_fund_stop_tp(
+        cls, row: OpenPositionRow
+    ) -> tuple[float | None, float | None]:
+        from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
+
+        return fund_effective_stop_tp(
+            row.entry_price,
+            row.side,
+            row.stop_price,
+            row.tp_price,
+            pct=cls._FUND_DEFAULT_TP_SL_PCT,
+        )
+
+    def _detect_closure_fund_pct(
+        self, row: OpenPositionRow, now_price: float
+    ) -> tuple[str, float | None] | None:
+        entry = row.entry_price
+        if entry is None:
+            return None
+        en = float(entry)
+        is_long = str(row.side).upper() == "LONG"
+        pct = (
+            (now_price - en) / en * 100.0
+            if is_long
+            else (en - now_price) / en * 100.0
+        )
+        thresh = self._FUND_DEFAULT_TP_SL_PCT
+        if pct >= thresh:
+            return "TP", now_price
+        if pct <= -thresh:
+            return "SL", now_price
+        return None
+
+    @staticmethod
+    def _detect_closure_fund_price_levels(
+        side: str,
+        sl: float | None,
+        tp: float | None,
+        now_price: float,
+    ) -> tuple[str, float | None] | None:
+        is_long = str(side).upper() == "LONG"
+        if is_long:
+            if tp is not None and now_price >= float(tp):
+                return "TP", float(now_price)
+            if sl is not None and now_price <= float(sl):
+                return "SL", float(now_price)
+        else:
+            if tp is not None and now_price <= float(tp):
+                return "TP", float(now_price)
+            if sl is not None and now_price >= float(sl):
+                return "SL", float(now_price)
+        return None
+
+    @staticmethod
+    def _detect_closure_fund_price(
+        row: OpenPositionRow, now_price: float | None
+    ) -> tuple[str, float | None] | None:
+        """
+        Fon paper: mark fiyat TP/SL seviyesine değdiyse kapat.
+        LONG: price >= TP → TP; price <= SL → SL
+        SHORT: price <= TP → TP; price >= SL → SL
+        """
+        if now_price is None or now_price <= 0:
+            return None
+        sl, tp = PositionTracker._resolve_fund_stop_tp(row)
+        return PositionTracker._detect_closure_fund_price_levels(
+            row.side, sl, tp, float(now_price)
+        )
 
     def _detect_closure_futures(
         self, row: OpenPositionRow, now_price: float | None
@@ -674,6 +1041,24 @@ class PositionTracker:
         else:
             logger.info("Pozisyon kapandı (Telegram kapalı): %s", msg)
 
+        # Fon broker günlük risk sayacı (UTC) — fund_risk_r panelden (runtime).
+        if self._daily_risk is not None and getattr(row, "broker", None) == "fund":
+            try:
+                fund_r = 1.0
+                if self._runtime is not None:
+                    try:
+                        fund_r = float(self._runtime.get().get("fund_risk_r", 1.0))
+                    except (TypeError, ValueError):
+                        fund_r = 1.0
+                self._daily_risk.record_close(
+                    row.broker,
+                    close_reason=reason,
+                    pnl_r=pnl_r,
+                    fund_risk_r=fund_r,
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("daily_risk kayıt hatası position=%s", row.id)
+
     @staticmethod
     def _compute_pnl(
         row: OpenPositionRow, close_price: float | None, reason: str
@@ -696,8 +1081,10 @@ class PositionTracker:
         pnl_quote = diff * qty if qty else None
 
         pnl_r: float | None = None
-        if stop is not None:
-            risk = (entry - stop) if is_long else (stop - entry)
+        eff_stop, _ = PositionTracker._resolve_fund_stop_tp(row)
+        risk_stop = stop if stop is not None else eff_stop
+        if risk_stop is not None:
+            risk = (entry - risk_stop) if is_long else (risk_stop - entry)
             if risk and abs(risk) > 0:
                 pnl_r = diff / risk
         return pnl_quote, pnl_r
@@ -711,6 +1098,8 @@ def start_position_tracker(
     position_amt_fn=None,
     price_fetcher=fetch_batch_prices,
     ensure_protection_fn=None,
+    daily_risk_tracker=None,
+    runtime_config=None,
 ) -> PositionTracker | None:
     """
     Kolay başlangıç fonksiyonu — koşullar uygunsa tracker'ı başlat ve döndür.
@@ -722,6 +1111,7 @@ def start_position_tracker(
     price_fetcher: fiyat çekme fonksiyonu (futures'ta futures endpoint'i bağlanır).
     ensure_protection_fn: KORUMA NÖBETÇİSİ — eksik TP/SL emirlerini kuran fonksiyon.
         None ise özellik kapalı (spot/dry-run); futures'ta app_factory enjekte eder.
+    runtime_config: panel ayarları (fund_risk_r → daily_risk.record_close).
     """
     if settings.position_tracker_interval_seconds <= 0:
         logger.info("PositionTracker kapalı (POSITION_TRACKER_INTERVAL_SECONDS=0).")
@@ -732,6 +1122,8 @@ def start_position_tracker(
         order_query=order_query,
         position_amt_fn=position_amt_fn,
         ensure_protection_fn=ensure_protection_fn,
+        daily_risk_tracker=daily_risk_tracker,
+        runtime_config=runtime_config,
     )
     tracker.start()
     return tracker

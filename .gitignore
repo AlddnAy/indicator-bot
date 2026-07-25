@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Breakout Playwright oturum (secret)
+data/breakout_storage_state.json
+data/breakout_shots/
+

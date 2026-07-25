@@ -74,10 +74,10 @@ class TestEvaluateLong:
         # TP=104, %0.5 = 103.48
         assert evaluate(pos, 103.5, approach_threshold_pct=0.5) == "approaching_tp"
 
-    def test_tp_breached_returns_approaching_tp(self):
-        """Fiyat TP'yi aştı."""
+    def test_tp_breached_returns_none_not_spam(self):
+        """TP geçildi — yakınlık uyarısı yok (kapanış tracker'da)."""
         pos = _pos(Side.LONG, entry=100, stop=98, tp=104)
-        assert evaluate(pos, 104.5, approach_threshold_pct=0.5) == "approaching_tp"
+        assert evaluate(pos, 104.5, approach_threshold_pct=0.5) is None
 
     def test_sl_takes_precedence_over_tp(self):
         """SL ve TP eşik içindeyse SL önceliklidir (daha kritik)."""
@@ -111,9 +111,22 @@ class TestEvaluateShort:
         # TP 96, %0.5 = 96.48 — 96.3 eşikte
         assert evaluate(pos, 96.3, approach_threshold_pct=0.5) == "approaching_tp"
 
-    def test_tp_breached_below(self):
+    def test_tp_breached_below_returns_none_not_spam(self):
+        """SHORT TP'nin altında (hedef geçildi) — yakınlık uyarısı yok."""
         pos = _pos(Side.SHORT, entry=100, stop=102, tp=96)
-        assert evaluate(pos, 95.0, approach_threshold_pct=0.5) == "approaching_tp"
+        assert evaluate(pos, 95.0, approach_threshold_pct=0.5) is None
+
+    def test_short_tp_far_below_no_alert(self):
+        """XRP benzeri: fiyat TP'nin çok altında ama %0.5 dışında → None."""
+        pos = TrackedPosition(
+            id=1,
+            symbol="XRPUSDT",
+            side=Side.SHORT,
+            entry_price=1.12,
+            stop_price=1.152,
+            tp_price=1.12556,
+        )
+        assert evaluate(pos, 1.1092, approach_threshold_pct=0.5) is None
 
 
 # ─────────────────────────────────────────────────────────────────────────────

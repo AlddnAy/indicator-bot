@@ -1,0 +1,3 @@
+# Breakout Terminal (Playwright) — BREAKOUT_MODE=live için gerekli.
+# Not: `playwright install chromium` ayrıca gerekir (Dockerfile yapar).
+playwright>=1.40.0

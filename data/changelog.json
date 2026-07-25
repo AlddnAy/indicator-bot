@@ -1,5 +1,23 @@
 [
   {
+    "version": "Faz 33",
+    "date": "2026-07-10",
+    "title": "Breakout Terminal fon broker — paper/live iskelet",
+    "body": "Fon broker artık BreakoutFundExecutor: kurallar (limit-only, max 2, UTC günlük risk) + boyutlandırma (fund_risk_r) + paper modda PENDING simülasyon. Tracker fon PENDING/OPEN için fiyatla dolum/TP-SL kapanışı yapar. Live mod için BreakoutApiClient iskeleti hazır; public API path'leri doküman gelince doldurulacak. Panel: paper bakiye + Breakout bağlantı durumu."
+  },
+  {
+    "version": "Faz 32",
+    "date": "2026-07-10",
+    "title": "Panel manuel kapatma + anlık/beklenen R + broker-scoped reverse",
+    "body": "Açık pozisyonlarda Anlık R, Hedef R ve TP'de beklenen kazanç gösterilir; her satırda Kapat/İptal butonu (POST /api/positions/<id>/close). Fon günlük risk sayacı artık panel fund_risk_r değerini kullanır. Reverse/merge yalnızca ilgili broker'ın DB satırlarını kapatır (Binance↔Fon karışmaz)."
+  },
+  {
+    "version": "Faz 31",
+    "date": "2026-07-10",
+    "title": "Çoklu-broker iskelet + slippage %0.1 + limit emir",
+    "body": "Faz 31: Binance ve Fon (Breakout) broker'ları ayrı şalterlerle çalışır. Slippage kabul eşiği %0.1'e düşürüldü; üstünde webhook entry fiyatına LIMIT emir (PENDING + GTD). Market girişte mutlak stop sabit, R korunur. DB'ye broker/planned_r/limit_expires_at kolonları eklendi. Fon stub: max 2 pozisyon, günlük risk (UTC), limit-only kural motoru (API bekleniyor). Panel: broker şalterleri, hedef R, UTC tarih."
+  },
+  {
     "version": "Faz 30",
     "date": "2026-07-06",
     "title": "Panel giriş (login) sistemi — internete açık deploy için güvenlik",

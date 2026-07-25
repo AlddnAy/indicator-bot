@@ -39,6 +39,7 @@ class SqliteSignalRepository:
         accepted: bool,
         rejection_reason: str | None,
         mode: str | None,
+        broker: str = "binance",
     ) -> int:
         """
         Yeni sinyal satırı yaz, lastrowid döner.
@@ -68,13 +69,13 @@ class SqliteSignalRepository:
                 INSERT INTO signals (
                     received_at, symbol_tv, side, timeframe, strategy,
                     volume, stop_loss, stop_yuzde, risk_yuzde, tp_r,
-                    raw_payload, accepted, rejection_reason, mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    raw_payload, accepted, rejection_reason, mode, broker
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     received_at_iso, symbol_tv, side, timeframe, strategy,
                     volume, stop_loss, stop_yuzde, risk_yuzde, tp_r,
-                    raw_json, 1 if accepted else 0, rejection_reason, mode,
+                    raw_json, 1 if accepted else 0, rejection_reason, mode, broker,
                 ),
             )
             sid = cur.lastrowid

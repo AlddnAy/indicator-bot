@@ -111,7 +111,7 @@ class Settings:
     """
 
     # ── Slippage koruması (indikatör 'entry' verdiğinde) ──────────────────
-    slippage_accept_pct: float = 0.4
+    slippage_accept_pct: float = 0.1
     """Gerçek fiyat indikatör girişinden bu kadar (% ) saparsa HEMEN al (kabul)."""
     slippage_max_pct: float = 1.0
     """Bu sapmanın üstündeyse işlemi ATLA (fiyat çok kaçmış, risk/ödül bozulur)."""
@@ -155,6 +155,13 @@ class Settings:
     cooldown süresi dolmuş olmalı.
     """
 
+    alert_startup_grace_minutes: int = 10
+    """
+    Tracker başladıktan sonra TP/SL yakınlık uyarılarını sustur (dakika).
+    Bot yeniden açılınca birikmiş pozisyonlar için Telegram spam'ini önler.
+    0 = kapalı. Kapanış bildirimleri etkilenmez.
+    """
+
     enable_post_signal_commentary: bool = False
     """True ise emir/dry-run tamamlandıktan sonra arka planda anlık veri + yorum çalışır."""
 
@@ -196,3 +203,46 @@ class Settings:
     Başlangıçta dosyadan okunmuş sabit metin (indikatör / strateji özeti).
     LLM'e sistem talimatıyla birlikte verilir; ayrı model eğitimi (fine-tune) gerekmez.
     """
+
+    # ─────────────────────────────────────────────────────────────────────
+    # Fon broker — Breakout Terminal (Faz 33)
+    # ─────────────────────────────────────────────────────────────────────
+    breakout_mode: str = "paper"
+    """
+    "paper"  → simülasyon PENDING.
+    "live"   → Playwright sunucuda (datacenter IP → Cloudflare riski).
+    "remote" → kuyruk; PC worker (scripts/fund_local_worker.py) Playwright çalıştırır.
+    """
+
+    breakout_api_key: str | None = None
+    breakout_api_secret: str | None = None
+    breakout_base_url: str | None = None
+    """
+    Breakout REST kökü. Boşsa client varsayılanı: https://api.breakoutprop.com
+    (Kraken Futures şeması; imza /api/v3/... path'i ile).
+    """
+
+    # Playwright oturum yenileme — Gmail IMAP (magic link)
+    breakout_email: str | None = None
+    """Portal'a yazılacak e-posta (genelde Gmail)."""
+
+    breakout_imap_host: str = "imap.gmail.com"
+    breakout_imap_port: int = 993
+    breakout_imap_user: str | None = None
+    """IMAP kullanıcı — boşsa breakout_email kullanılır."""
+
+    breakout_imap_password: str | None = None
+    """Gmail uygulama şifresi (normal şifre değil)."""
+
+    breakout_proxy_url: str | None = None
+    """
+    Playwright residential proxy (Cloudflare bypass).
+    Örn: http://user:pass@host:8080 veya socks5://user:pass@host:1080
+    Env: BREAKOUT_PROXY_URL
+    """
+
+    fund_worker_token: str | None = None
+    """PC fund worker API token (X-Fund-Worker-Token). Env: FUND_WORKER_TOKEN."""
+
+    fund_paper_balance_usdt: float = 10_000.0
+    """Paper / remote boyutlandırma için sanal bakiye (USDT). Panelden de ayarlanabilir."""
