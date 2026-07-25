@@ -613,14 +613,36 @@ def goto_trade_pair(page: Any, symbol: str = "DOGE") -> None:
 def wait_for_terminal_trade_ui(page: Any, *, timeout_ms: int = 120_000) -> None:
     """
     Terminal emir formu yüklendi mi?
-    Önce Cloudflare varsa bekle; sonra Al / Buy / Limit.
+    Önce Cloudflare varsa bekle; sonra Buy/Sell + Limit + fiyat/miktar.
     """
     wait_through_cloudflare(page, timeout_ms=min(90_000, timeout_ms))
-    candidates = ("Al", "Buy", "Limit", "Uzun", "Long", "Emir formu", "Miktar")
+    candidates = (
+        "Al",
+        "Buy",
+        "Sell",
+        "Sat",
+        "Limit",
+        "Uzun",
+        "Long",
+        "Short",
+        "Kısa",
+        "Emir formu",
+        "Order form",
+        "Miktar",
+        "Quantity",
+        "Limit price",
+        "Limit fiyatı",
+        "Take profit",
+        "Stop loss",
+        "TP/SL",
+    )
     deadline = time.time() + timeout_ms / 1000.0
     while time.time() < deadline:
         if page_looks_like_cloudflare(page):
             wait_through_cloudflare(page, timeout_ms=30_000)
+        if _page_has_order_form(page):
+            logger.info("Terminal emir formu algılandı (order form)")
+            return
         for label in candidates:
             try:
                 loc = page.get_by_text(label, exact=False)
@@ -630,7 +652,26 @@ def wait_for_terminal_trade_ui(page: Any, *, timeout_ms: int = 120_000) -> None:
             except Exception:  # noqa: BLE001
                 pass
         page.wait_for_timeout(500)
-    raise TimeoutError("Terminal emir formu yüklenmedi (Al/Buy/Limit yok).")
+    raise TimeoutError("Terminal emir formu yüklenmedi (Buy/Sell/Limit yok).")
+
+
+def _page_has_order_form(page: Any) -> bool:
+    """Breakout trade sayfasında sol emir formu var mı?"""
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                  const t = (document.body && document.body.innerText) || '';
+                  const hasSide = /\\b(Buy|Sell|Uzun|Kısa|Long|Short)\\b/i.test(t);
+                  const hasLimit = /\\bLimit\\b/i.test(t);
+                  const hasQty = /\\b(Quantity|Miktar|Amount|Size)\\b/i.test(t);
+                  const hasPrice = /Limit price|Limit fiyatı|Fiyat|Price/i.test(t);
+                  return hasSide && hasLimit && (hasQty || hasPrice);
+                }"""
+            )
+        )
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def wait_for_terminal_positions_ui(page: Any, *, timeout_ms: int = 60_000) -> None:
@@ -949,6 +990,76 @@ def login_email_confirm_flow(
     return state
 
 
+def login_imap_email_confirm_flow(
+    page: Any,
+    context: Any,
+    *,
+    email_addr: str,
+    inbox: Any,
+    portal_url: str = DEFAULT_PORTAL_URL,
+    mail_timeout_sec: float = 180.0,
+    timeout_ms: int = 600_000,
+    shots_dir: Path | None = None,
+) -> str:
+    """
+    Tam otomatik Privy onayı:
+      1) E-posta yaz → gönder
+      2) Ekrandaki sayıyı oku
+      3) IMAP ile mailde aynı sayının linkine tıkla (page.goto)
+      4) Dashboard/terminal gelince dön
+    """
+    import time as _time
+
+    from indicator_bot.infrastructure.fund.email_inbox import find_confirm_link
+
+    page.goto(portal_url, wait_until="domcontentloaded")
+    wait_through_cloudflare(page, timeout_ms=90_000)
+    if shots_dir:
+        shot(page, shots_dir, "imap_01_portal")
+    t0 = _time.time()
+    fill_portal_email(page, email_addr)
+    page.wait_for_timeout(1500)
+    if shots_dir:
+        shot(page, shots_dir, "imap_02_email_sent")
+
+    number = wait_for_confirm_number(page, timeout_ms=90_000)
+    logger.info("IMAP otomatik onay — ekran sayısı: %s", number)
+    if shots_dir:
+        shot(page, shots_dir, "imap_03_number")
+
+    magic = inbox.wait_for_confirm_mail(
+        screen_number=number,
+        after_epoch=t0,
+        timeout_sec=mail_timeout_sec,
+    )
+    body = magic.raw_preview
+    link = find_confirm_link(body, number) or magic.best_link
+    code = magic.best_code if magic.best_code == number else None
+
+    if link:
+        logger.info("Onay linki açılıyor (sayı=%s): %s…", number, link[:80])
+        page.goto(link, wait_until="domcontentloaded")
+        if shots_dir:
+            shot(page, shots_dir, "imap_04_confirm_link")
+    elif code:
+        if not try_fill_otp(page, code):
+            raise RuntimeError(
+                f"Mailde kod {code} var ama sayfada OTP kutusu yok."
+            )
+        if shots_dir:
+            shot(page, shots_dir, "imap_04_otp")
+    else:
+        raise RuntimeError(
+            f"Mailde sayı {number} için link/kod bulunamadı. "
+            f"Konu: {magic.subject!r}"
+        )
+
+    state = wait_for_login_success(page, timeout_ms=timeout_ms)
+    if shots_dir:
+        shot(page, shots_dir, "imap_05_logged_in")
+    return state
+
+
 def try_fill_otp(page: Any, code: str) -> bool:
     """Sayfada OTP kutusu varsa kodu yaz."""
     code = (code or "").strip()
@@ -1085,7 +1196,7 @@ def ensure_terminal_open(page: Any, context: Any, *, shots_dir: Path | None = No
         if trade is None:
             raise RuntimeError(
                 "Terminal açılamadı. Dashboard'da 'Session Failed' varsa "
-                "Retry'e basıp tekrar dene; veya .env'e BREAKOUT_WALLET_ID=W65V-NKZP-4J26-MZL8 ekle."
+                "Retry'e basıp tekrar dene; veya .env'e BREAKOUT_WALLET_ID=W8SF-SV3T-R2K7-6A77 ekle."
             ) from exc
         wait_for_terminal_trade_ui(trade, timeout_ms=90_000)
         if shots_dir:
@@ -1423,6 +1534,99 @@ def fill_limit_price_qty(page: Any, *, price: str, qty: str) -> None:
     logger.info("Limit dolduruldu price=%s qty=%s", price, qty)
 
 
+def _fmt_price(value: float | str) -> str:
+    f = float(value)
+    if abs(f - int(f)) < 1e-12:
+        return str(int(f))
+    s = f"{f:.10f}".rstrip("0").rstrip(".")
+    return s or "0"
+
+
+def fill_order_form_tpsl(
+    page: Any,
+    *,
+    stop: float | None,
+    tp: float | None,
+) -> bool:
+    """
+    Emir formunda TP/SL kutusunu işaretle ve Take profit / Stop loss doldur.
+    Breakout EN: TP/SL checkbox + Take profit + Stop loss alanları.
+    """
+    if stop is None and tp is None:
+        return False
+    dismiss_blocking_overlays(page)
+
+    # TP/SL checkbox — label veya yakın input
+    enabled = False
+    for label in ("TP/SL", "TP / SL"):
+        try:
+            loc = page.get_by_text(label, exact=False)
+            if loc.count() == 0:
+                continue
+            el = loc.first
+            if el.is_visible():
+                el.click(force=True, timeout=3000)
+                page.wait_for_timeout(300)
+                enabled = True
+                logger.info("TP/SL checkbox tıklandı (%s)", label)
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if not enabled:
+        try:
+            cb = page.locator('input[type="checkbox"]').filter(
+                has=page.get_by_text(re.compile(r"TP\s*/\s*SL", re.I))
+            )
+            if cb.count() > 0:
+                cb.first.check(force=True)
+                enabled = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    ok_tp = ok_sl = True
+    if tp is not None:
+        ok_tp = _fill_labeled_number(
+            page,
+            ("Take profit", "Kar al", "Take Profit", "TP"),
+            _fmt_price(tp),
+        )
+    if stop is not None:
+        ok_sl = _fill_labeled_number(
+            page,
+            ("Stop loss", "Zarar kes", "Stop Loss", "SL"),
+            _fmt_price(stop),
+        )
+    if not ok_tp or not ok_sl:
+        # Fallback: TP/SL açıldıktan sonra görünen number inputları (sıra: TP, SL)
+        try:
+            inputs = page.locator(
+                '[class*="order"] input[type="text"], [class*="order"] input[type="number"], '
+                'form input[type="text"], form input[type="number"]'
+            )
+            visible = []
+            for i in range(min(inputs.count(), 12)):
+                inp = inputs.nth(i)
+                if inp.is_visible():
+                    visible.append(inp)
+            if tp is not None and len(visible) >= 3:
+                visible[-2].fill(_fmt_price(tp))
+                ok_tp = True
+            if stop is not None and len(visible) >= 4:
+                visible[-1].fill(_fmt_price(stop))
+                ok_sl = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    logger.info(
+        "Emir formu TP/SL tp=%s sl=%s (ok_tp=%s ok_sl=%s)",
+        tp,
+        stop,
+        ok_tp,
+        ok_sl,
+    )
+    return ok_tp or ok_sl
+
+
 def confirm_order_dialog(page: Any, *, skip_future: bool = True) -> bool:
     """
     'Limit uzun' / onay modalında Onayla'ya bas.
@@ -1482,6 +1686,7 @@ def submit_order(page: Any, side: str = "LONG") -> None:
             re.compile(r"Uzun\s*\(.*\)\s*\w+", re.I),  # Uzun (alış) DOGE
             re.compile(r"Uzun\s*\(alış\)", re.I),
             re.compile(r"Long\s*\(buy\)", re.I),
+            re.compile(r"Long\s*\(buy\)\s*\w+", re.I),
             re.compile(r"^Uzun\b", re.I),
             re.compile(r"^Long\b", re.I),
         )
@@ -1491,6 +1696,7 @@ def submit_order(page: Any, side: str = "LONG") -> None:
             re.compile(r"Kısa\s*\(.*\)\s*\w+", re.I),
             re.compile(r"Kısa\s*\(satış\)", re.I),
             re.compile(r"Short\s*\(sell\)", re.I),
+            re.compile(r"Short\s*\(sell\)\s*\w+", re.I),
             re.compile(r"^Kısa\b", re.I),
             re.compile(r"^Short\b", re.I),
         )

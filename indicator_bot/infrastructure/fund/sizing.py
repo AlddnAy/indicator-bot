@@ -106,3 +106,39 @@ def size_fund_position(
     if qty <= 0:
         return None, entry, stop, tp, "miktar sıfır"
     return qty, entry, stop, tp, None
+
+
+def cap_fund_qty(
+    qty: float,
+    entry: float,
+    *,
+    balance_usdt: float,
+    max_notional_usdt: float | None = None,
+) -> float:
+    """
+    Breakout terminal max pozisyon boyutu — notional tavanı.
+    Varsayılan: bakiyenin %2'si (10k → ~200 USD).
+    """
+    if qty <= 0 or entry <= 0:
+        return qty
+    cap = max_notional_usdt
+    if cap is None or cap <= 0:
+        cap = balance_usdt * 0.02
+    cap = max(float(cap), 10.0)
+    notional = qty * entry
+    if notional <= cap:
+        return qty
+    return cap / entry
+
+
+def round_fund_qty(qty: float, entry: float) -> float:
+    """Breakout formu için makul ondalık."""
+    if qty <= 0:
+        return qty
+    if entry >= 100:
+        return round(qty, 5)
+    if entry >= 1:
+        return round(qty, 3)
+    if entry >= 0.1:
+        return round(qty, 2)
+    return round(qty, 1)

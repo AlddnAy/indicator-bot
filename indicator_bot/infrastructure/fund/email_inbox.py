@@ -75,6 +75,10 @@ class MagicMail:
     def best_code(self) -> str | None:
         return self.codes[0] if self.codes else None
 
+    def confirm_link_for(self, screen_number: str) -> str | None:
+        """Privy tarzı mailde ekran sayısına karşılık gelen link."""
+        return find_confirm_link(self.raw_preview, screen_number)
+
 
 @dataclass
 class ImapInboxConfig:
@@ -154,6 +158,54 @@ def looks_like_breakout_mail(*, subject: str, from_addr: str, body: str) -> bool
     return False
 
 
+def find_confirm_link(body: str, screen_number: str) -> str | None:
+    """
+    Privy / Breakout onay mailinde ekran sayısına karşılık gelen tıklama linki.
+
+    Örnek: <a href="https://auth.privy.io/...">42</a>
+    """
+    num = (screen_number or "").strip()
+    if not num or not body:
+        return None
+
+    # 1) Anchor metni tam sayı
+    anchor_pat = re.compile(
+        rf'<a[^>]+href=["\']([^"\']+)["\'][^>]*>\s*{re.escape(num)}\s*</a>',
+        re.I | re.S,
+    )
+    m = anchor_pat.search(body)
+    if m:
+        return m.group(1).rstrip(").,;\"'")
+
+    # 2) Ters sıra: <a ...>42</a> gevşek (arada span vb.)
+    loose_pat = re.compile(
+        rf'<a[^>]+href=["\']([^"\']+)["\'][^>]*>[\s\S]{{0,80}}?{re.escape(num)}[\s\S]{{0,80}}?</a>',
+        re.I,
+    )
+    m = loose_pat.search(body)
+    if m:
+        return m.group(1).rstrip(").,;\"'")
+
+    # 3) Sayıya yakın breakout/privy linki (düz metin / HTML)
+    links, _ = extract_links_and_codes(body)
+    for link in links:
+        low = link.lower()
+        if num in link and (
+            "breakoutprop.com" in low or "privy.io" in low or "auth." in low
+        ):
+            return link.rstrip(").,;\"'")
+
+    # 4) Mailde tek magic link varsa ve gövdede sayı geçiyorsa
+    if num in body and links:
+        for link in links:
+            if "breakoutprop.com" in link.lower() or "privy.io" in link.lower():
+                return link.rstrip(").,;\"'")
+        if len(links) == 1:
+            return links[0].rstrip(").,;\"'")
+
+    return None
+
+
 def parse_magic_mail(uid: str, raw_bytes: bytes) -> MagicMail | None:
     msg = email.message_from_bytes(raw_bytes)
     subject = decode_mime_header(msg.get("Subject"))
@@ -170,7 +222,7 @@ def parse_magic_mail(uid: str, raw_bytes: bytes) -> MagicMail | None:
         from_addr=from_addr,
         links=tuple(links),
         codes=tuple(codes),
-        raw_preview=body[:400].replace("\n", " "),
+        raw_preview=body[:8000],
     )
 
 
@@ -233,7 +285,63 @@ class BreakoutImapInbox:
             msg += f" Son hata: {last_err}"
         raise TimeoutError(msg)
 
-    def _scan_recent(self, *, after_epoch: float, seen: set[str]) -> MagicMail | None:
+    def wait_for_confirm_mail(
+        self,
+        *,
+        screen_number: str,
+        after_epoch: float,
+        timeout_sec: float = 180.0,
+        poll_sec: float = 4.0,
+    ) -> MagicMail:
+        """
+        Ekran sayısı ile eşleşen Breakout onay mailini bekle.
+
+        Mail gövdesinde sayı + tıklanabilir link bulunmalı.
+        """
+        num = (screen_number or "").strip()
+        if not num:
+            raise ValueError("screen_number boş")
+
+        deadline = time.time() + timeout_sec
+        seen: set[str] = set()
+        last_err: Exception | None = None
+
+        while time.time() < deadline:
+            try:
+                magic = self._scan_recent(
+                    after_epoch=after_epoch,
+                    seen=seen,
+                    must_contain=num,
+                )
+                if magic:
+                    link = find_confirm_link(magic.raw_preview, num)
+                    if link or magic.best_link:
+                        if not link:
+                            link = magic.best_link
+                        logger.info(
+                            "Onay maili uid=%s sayı=%s link=%s…",
+                            magic.uid,
+                            num,
+                            (link or "")[:80],
+                        )
+                        return magic
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                logger.warning("IMAP confirm tarama: %s", exc)
+            time.sleep(poll_sec)
+
+        msg = f"Breakout onay maili gelmedi (sayı={num}, timeout)."
+        if last_err:
+            msg += f" Son hata: {last_err}"
+        raise TimeoutError(msg)
+
+    def _scan_recent(
+        self,
+        *,
+        after_epoch: float,
+        seen: set[str],
+        must_contain: str | None = None,
+    ) -> MagicMail | None:
         client = self._connect()
         try:
             # Son 30 mesaj yeterli (login anı).
@@ -266,6 +374,8 @@ class BreakoutImapInbox:
                 magic = parse_magic_mail(uid_s, bytes(raw))
                 seen.add(uid_s)
                 if magic:
+                    if must_contain and must_contain not in magic.raw_preview:
+                        continue
                     logger.info(
                         "Breakout mail bulundu uid=%s subject=%r links=%s codes=%s",
                         uid_s,
@@ -292,3 +402,9 @@ def imap_config_from_settings(settings: object) -> ImapInboxConfig:
         user=(user or "").strip(),
         password=(getattr(settings, "breakout_imap_password", None) or "").strip(),
     )
+
+
+def imap_configured(settings: object) -> bool:
+    """IMAP tam otomatik oturum için yeterli mi?"""
+    cfg = imap_config_from_settings(settings)
+    return bool(cfg.user and cfg.password)

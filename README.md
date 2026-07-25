@@ -2,7 +2,24 @@
 
 TradingView (veya benzeri) HTTP webhook ile gelen JSON sinyallerini alan Flask uygulaması. **Global Binance** spot üzerinden piyasa emri gönderir; risk/stop parametreleriyle pozisyon boyutu ve limit kâr al (TP) denemesi yapar. **Telegram** bildirimi, arka planda **LLM (Claude / OpenAI)** yorumu ve periyodik pozisyon özeti desteklenir.
 
+**Fund (Breakout Prop)** modu: sunucu kuyruk yazar, PC'de Playwright worker Breakout Terminal'de limit + TP/SL basar. Detaylı kurulum: **[docs/](docs/README.md)**.
+
 > **Uyarı:** Gerçek API anahtarlarını repoya veya paylaşılan ekran görüntülerine koymayın. `.env` dosyasını `.gitignore` ile takip dışı bırakın.
+
+---
+
+## Dokümantasyon
+
+| Rehber | İçerik |
+|--------|--------|
+| [docs/README.md](docs/README.md) | Dokümantasyon indeksi |
+| [docs/fund-worker-setup.md](docs/fund-worker-setup.md) | **Yeni PC'den worker kurulumu** |
+| [docs/architecture.md](docs/architecture.md) | Sunucu + PC worker mimarisi |
+| [docs/breakout-playwright.md](docs/breakout-playwright.md) | Breakout otomasyon detayları |
+| [docs/environment-variables.md](docs/environment-variables.md) | `.env` değişkenleri |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Cloudflare, emir formu, open sync |
+| [docs/deployment.md](docs/deployment.md) | Sunucu deploy |
+| [docs/changelog.md](docs/changelog.md) | Son geliştirmeler |
 
 ---
 

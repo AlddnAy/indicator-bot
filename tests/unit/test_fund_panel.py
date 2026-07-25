@@ -119,4 +119,4 @@ def test_list_closed_opened_since_filters_fund_history(tmp_path: Path):
 
 def test_runtime_config_has_fund_panel_since():
     cfg = RuntimeConfig(path=":memory:")
-    assert cfg.get()["fund_panel_since"] == "2026-07-21"
+    assert cfg.get()["fund_panel_since"] == "2026-07-20"

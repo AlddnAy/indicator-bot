@@ -1,12 +1,13 @@
 """
-Breakout oturum nöbetçisi — manuel mail onayı (ekran sayısı).
+Breakout oturum nöbetçisi — IMAP ile tam otomatik veya manuel mail onayı.
 
-Akış (oturum düşünce):
+Akış (oturum düşünce, IMAP yapılandırılmışsa):
   1) Portal'a BREAKOUT_EMAIL yazılır
-  2) Ekranda çıkan sayı Telegram'a gider
-  3) Kullanıcı Gmail'de aynı sayıyı işaretler
-  4) Dashboard gelince storage kaydedilir → "oturum açıldı"
-  5) fund live emirleri devam eder
+  2) Ekrandaki sayı okunur
+  3) Gmail IMAP ile mailde aynı sayının linkine otomatik tıklanır
+  4) Dashboard gelince storage kaydedilir
+
+IMAP yoksa: ekran sayısı Telegram'a gider, kullanıcı mailden işaretler.
 """
 
 from __future__ import annotations
@@ -202,8 +203,8 @@ _reauth_in_progress = False
 
 def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
     """
-    E-posta yaz → ekrandaki sayıyı Telegram'a söyle → kullanıcı mailden işaretler
-    → oturum kaydet.
+    Oturum düşünce yeniden giriş.
+    IMAP şifresi varsa tam otomatik; yoksa Telegram + manuel mail onayı.
     """
     global _reauth_in_progress
     email_addr = (
@@ -216,7 +217,7 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
             notify,
             "Breakout oturumu kapalı.\n"
             ".env'e BREAKOUT_EMAIL=... ekle.\n"
-            "Sonra: python scripts/breakout_session_login.py --email-confirm",
+            "Sonra: python scripts/breakout_session_login.py",
         )
         return
 
@@ -230,17 +231,24 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
         )
         return
 
+    from indicator_bot.infrastructure.fund.email_inbox import (
+        BreakoutImapInbox,
+        imap_config_from_settings,
+        imap_configured,
+    )
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         click_open_terminal,
         default_paths,
         launch_browser,
         login_email_confirm_flow,
+        login_imap_email_confirm_flow,
         page_looks_like_terminal,
         save_storage,
     )
 
     data_dir = _data_dir_from_settings(settings)
     paths = default_paths(data_dir)
+    use_imap = imap_configured(settings)
 
     def on_number(num: str) -> None:
         _tg(
@@ -258,22 +266,41 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
                 p, headless=True, storage_path=None, settings=settings
             )
             try:
-                _tg(
-                    notify,
-                    "⚠️ Breakout oturumu DÜŞTÜ — yeniden giriş başlıyor.\n"
-                    f"E-posta: {email_addr}\n"
-                    "Ekran sayısı gelince Telegram'dan yazacağım.",
-                )
-                state = login_email_confirm_flow(
-                    page,
-                    context,
-                    email_addr=email_addr,
-                    on_number=on_number,
-                    timeout_ms=600_000,
-                    shots_dir=paths["shots"],
-                )
+                if use_imap:
+                    inbox = BreakoutImapInbox(imap_config_from_settings(settings))
+                    _tg(
+                        notify,
+                        "⚠️ Breakout oturumu DÜŞTÜ — IMAP ile otomatik yeniden giriş…\n"
+                        f"E-posta: {email_addr}",
+                    )
+                    state = login_imap_email_confirm_flow(
+                        page,
+                        context,
+                        email_addr=email_addr,
+                        inbox=inbox,
+                        timeout_ms=600_000,
+                        shots_dir=paths["shots"],
+                    )
+                    note = f"imap-auto reauth ({state})"
+                else:
+                    _tg(
+                        notify,
+                        "⚠️ Breakout oturumu DÜŞTÜ — yeniden giriş başlıyor.\n"
+                        f"E-posta: {email_addr}\n"
+                        "Ekran sayısı gelince Telegram'dan yazacağım.\n"
+                        "(Tam otomatik için BREAKOUT_IMAP_PASSWORD ekle)",
+                    )
+                    state = login_email_confirm_flow(
+                        page,
+                        context,
+                        email_addr=email_addr,
+                        on_number=on_number,
+                        timeout_ms=600_000,
+                        shots_dir=paths["shots"],
+                    )
+                    note = f"email-confirm reauth ({state})"
+
                 save_storage(context, paths["storage"])
-                # Terminal'e de geçmeye çalış (opsiyonel)
                 try:
                     if not page_looks_like_terminal(page):
                         click_open_terminal(page, context)
@@ -285,7 +312,7 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
                     {
                         "ok": True,
                         "state": "ok",
-                        "note": f"email-confirm reauth ({state})",
+                        "note": note,
                         "storage_path": str(paths["storage"]),
                     },
                 )
@@ -297,7 +324,7 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
             finally:
                 browser.close()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("email-confirm reauth hata: %s", exc)
+        logger.warning("reauth hata: %s", exc)
         write_session_status(
             settings,
             {
@@ -310,7 +337,7 @@ def _run_email_confirm_reauth(settings: Any, notify: NotifyFn | None) -> None:
             notify,
             "❌ Breakout yeniden giriş başarısız.\n"
             f"{exc}\n"
-            "Elle dene: python scripts/breakout_session_login.py --email-confirm",
+            "Elle dene: python scripts/breakout_session_login.py",
         )
     finally:
         with _reauth_lock:

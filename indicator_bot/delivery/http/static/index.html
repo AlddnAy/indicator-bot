@@ -103,6 +103,15 @@
   .badge.man{background:var(--warnbg);color:var(--warn)}
   .empty{text-align:center;color:var(--faint);padding:1.8rem;font-size:.85rem}
 
+  /* Fon kâr geçmişi (Breakout tarzı) */
+  table.fund-hist{min-width:52rem;font-size:.78rem}
+  table.fund-hist .fund-dt{line-height:1.25;white-space:normal}
+  table.fund-hist .fund-dt-time{color:var(--muted);font-size:.72rem;font-weight:500}
+  table.fund-hist .pnl-stack{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+  table.fund-hist .pnl-pct{font-size:.72rem;opacity:.92}
+  table.fund-hist .sym-ticker{font-weight:700}
+  table.fund-hist .fund-ref{font-family:ui-monospace,Consolas,monospace;font-size:.74rem;color:var(--muted)}
+
   /* Ayar formu */
   .field{margin-bottom:.9rem}
   .field label{display:block;font-size:.82rem;font-weight:600;margin-bottom:.3rem}
@@ -280,8 +289,14 @@
       <div class="grid c4">
         <div class="metric"><div class="label">Mod</div><div class="val sm neu" id="fsMode">—</div></div>
         <div class="metric"><div class="label">Oturum</div><div class="val sm" id="fsSession">—</div></div>
+        <div class="metric"><div class="label">Cüzdan</div><div class="val sm" id="fsWallet">—</div></div>
+        <div class="metric"><div class="label">Equity</div><div class="val sm" id="fsEquity">—</div></div>
+      </div>
+      <div class="grid c4" style="margin-top:.4rem">
         <div class="metric"><div class="label">Kuyruk</div><div class="val sm" id="fsQueue">—</div></div>
-        <div class="metric"><div class="label">Açık</div><div class="val sm" id="fsOpen">—</div></div>
+        <div class="metric"><div class="label">Açık (canlı)</div><div class="val sm" id="fsOpen">—</div></div>
+        <div class="metric"><div class="label">Canlı sync</div><div class="val sm neu" id="fsLiveAt">—</div></div>
+        <div class="metric"><div class="label">TP/SL</div><div class="val sm" id="fsTpsl">—</div></div>
       </div>
       <div class="hint" id="fundSinceHint" style="margin:.6rem 0">—</div>
       <div class="split2" style="margin-top:.5rem">
@@ -289,8 +304,8 @@
           <div class="subhead" style="margin-top:0">Anlık pozisyonlar</div>
           <div class="tablewrap">
             <table id="fundOpenMini">
-              <thead><tr><th>Sembol</th><th>Yön</th><th>Durum</th><th>Giriş</th><th>Açılış</th></tr></thead>
-              <tbody><tr><td colspan="5" class="empty">—</td></tr></tbody>
+              <thead><tr><th>Sembol</th><th>Yön</th><th>Giriş</th><th>Mark</th><th>PnL</th><th>TP/SL</th></tr></thead>
+              <tbody><tr><td colspan="6" class="empty">—</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -589,6 +604,7 @@ function enterBroker(b){
   $("mainApp").classList.add("show");
   setChips(b);
   setFundStatusVisible(b==="fund");
+  updateHistTableHead(b);
   // Genel sekmeye dön
   document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
   document.querySelectorAll(".page").forEach(x=>x.classList.remove("active"));
@@ -708,6 +724,16 @@ async function loadSummary(){
   }
 }
 
+function fundSyncAgeHint(iso){
+  if(!iso) return " · ⚠ sync yok";
+  try{
+    const ageSec = (Date.now() - new Date(iso).getTime()) / 1000;
+    if(ageSec > 90) return ` · ⚠ sync ${Math.round(ageSec)} sn eski (worker?)`;
+    if(ageSec > 45) return ` · sync ${Math.round(ageSec)} sn önce`;
+  }catch{ /* ignore */ }
+  return "";
+}
+
 async function loadFundStatus(){
   if(selectedBroker!=="fund") return;
   setFundStatusVisible(true);
@@ -723,21 +749,35 @@ async function loadFundStatus(){
     : `<span class="neg">✗ ${sess.state||"kapalı"}</span>`;
   $("fsQueue").textContent = d.pending_jobs ?? 0;
   $("fsOpen").textContent = d.open_count ?? 0;
+  const live = d.live || {};
+  const w = live.wallet_usd ?? live.account_balance;
+  $("fsWallet").textContent = w != null ? usd(w) : "—";
+  $("fsEquity").textContent = live.equity_usd != null ? usd(live.equity_usd) : "—";
+  $("fsLiveAt").textContent = live.updated_at ? tstr(live.updated_at) : "—";
+  const syncAge = fundSyncAgeHint(live.updated_at);
+  const tpslN = (live.positions||[]).filter(p=>p.has_tpsl).length;
+  const liveN = (live.positions||[]).length;
+  $("fsTpsl").textContent = liveN ? `${tpslN}/${liveN}` : "—";
   const since = d.fund_panel_since || "—";
   $("fundSinceHint").textContent =
     `Breakout geçmişi: ${since} sonrası · ${d.summary?.total_trades ?? 0} kapalı işlem`;
   const sym = (d.fund_symbols||[]).map(s=>s.replace("USDT","")).join(", ") || "—";
   $("fundStatusHint").textContent =
-    `Risk ${d.fund_risk_r||"?"}R · coinler: ${sym} · ${d.fund_enabled?"şalter açık":"şalter kapalı"}`;
+    `Risk ${d.fund_risk_r||"?"}R · coinler: ${sym} · ${d.fund_enabled?"şalter açık":"şalter kapalı"}${syncAge}`;
 
   const openTb = $("fundOpenMini") && $("fundOpenMini").querySelector("tbody");
   const opens = d.open_positions || [];
   if(openTb){
     openTb.innerHTML = opens.length ? opens.map(p=>{
-      const st = p.status==="PENDING" ? "LIMIT" : "OPEN";
-      return `<tr><td><b>${p.symbol}</b></td><td>${p.side}</td><td>${st}</td>
-        <td>${fmt(p.entry,4)}</td><td>${tstr(p.opened_at)}</td></tr>`;
-    }).join("") : `<tr><td colspan="5" class="empty">açık fon pozisyonu yok</td></tr>`;
+      const st = p.status==="PENDING" ? "LIMIT" : (p.live_only ? "CANLI" : "OPEN");
+      const pnl = p.pnl_quote!=null
+        ? `<span class="${pnlCls(p.pnl_quote)}">${usd(p.pnl_quote)}${p.pnl_pct!=null?` (${fmt(p.pnl_pct,2)}%)`:''}</span>`
+        : "—";
+      const tpsl = p.has_tpsl ? '<span class="pos">✓</span>' : '<span class="neu">—</span>';
+      return `<tr><td><b>${p.symbol}</b></td><td>${p.side}</td>
+        <td>${fmt(p.entry,4)}</td><td>${p.current!=null?fmt(p.current,4):'—'}</td>
+        <td>${pnl}</td><td>${tpsl}</td></tr>`;
+    }).join("") : `<tr><td colspan="6" class="empty">Breakout'ta açık pozisyon yok (worker sync bekleniyor)</td></tr>`;
   }
 
   const jobsTb = $("fundJobsMini") && $("fundJobsMini").querySelector("tbody");
@@ -767,7 +807,9 @@ if($("fundStatusRefresh")) $("fundStatusRefresh").addEventListener("click", load
 function renderOpenRows(rows){
   return rows.map(p=>{
     const sideB = `<span class="badge ${p.side==='LONG'?'long':'short'}">${p.side}</span>`;
-    const st = p.status==='PENDING' ? '<span class="badge man">LIMIT</span>' : '<span class="badge tp">OPEN</span>';
+    let stTag = p.status==='PENDING' ? '<span class="badge man">LIMIT</span>' : '<span class="badge tp">OPEN</span>';
+    if(p.live_only) stTag = '<span class="badge man">CANLI</span>';
+    if(p.live_sync && !p.live_only) stTag += ' <span class="badge tp" title="Breakout/Binance sync">↻</span>';
     const pnl = p.pnl_quote==null ? '<span class="neu">—</span>'
       : `<span class="${pnlCls(p.pnl_quote)}">${usd(p.pnl_quote)}${p.pnl_pct!=null?` (${fmt(p.pnl_pct,2)}%)`:''}</span>`;
     const liveR = p.pnl_r!=null ? `<span class="${pnlCls(p.pnl_r)}">${fmt(p.pnl_r,2)}R</span>` : '—';
@@ -775,12 +817,15 @@ function renderOpenRows(rows){
     const exp = p.expected_pnl_quote!=null
       ? `<span class="pos">${usd(p.expected_pnl_quote)}</span>` : '—';
     const closeLabel = p.status==='PENDING' ? 'İptal' : 'Kapat';
-    return `<tr><td><b>${p.symbol}</b></td><td>${sideB}</td><td>${st}</td>
+    const closeBtn = (p.live_only || !p.id || p.id < 0)
+      ? '<span class="neu">—</span>'
+      : `<button class="btn danger sm" onclick="closePosition(${p.id},'${p.symbol}',this)">${closeLabel}</button>`;
+    return `<tr><td><b>${p.symbol}</b></td><td>${sideB}</td><td>${stTag}</td>
       <td>${fmt(p.entry,4)}</td><td>${p.current!=null?fmt(p.current,4):'—'}</td><td>${fmt(p.qty,4)}</td>
       <td>${pnl}</td><td>${liveR}</td><td>${pr}</td><td>${exp}</td>
       <td>${p.stop!=null?fmt(p.stop,4):'—'}</td>
       <td>${p.tp!=null?fmt(p.tp,4):'—'}</td><td>${tstr(p.opened_at)}</td>
-      <td><button class="btn danger sm" onclick="closePosition(${p.id},'${p.symbol}',this)">${closeLabel}</button></td></tr>`;
+      <td>${closeBtn}</td></tr>`;
   }).join("");
 }
 
@@ -789,13 +834,36 @@ async function loadPositions(){
   const d = await getJSON("/api/positions");
   const tb = $("openTable").querySelector("tbody");
   if(!d.ok){ tb.innerHTML=`<tr><td colspan="14" class="empty">veri alınamadı</td></tr>`; return; }
-  const rows = (d.positions||[]).filter(p=>(p.broker||'binance')===selectedBroker);
+  let rows = (d.positions||[]).filter(p=>(p.broker||'binance')===selectedBroker);
+  const liveN = (d.fund_live && d.fund_live.open_count) ? d.fund_live.open_count : 0;
+  const liveItems = (d.fund_live && d.fund_live.positions) ? d.fund_live.positions : [];
+  if(selectedBroker==="fund" && liveItems.length && rows.length < liveItems.length){
+    const st = await getJSON("/api/fund/status");
+    if(st.ok && (st.open_positions||[]).length > rows.length){
+      rows = (st.open_positions||[]).map(p=>({
+        ...p,
+        broker: "fund",
+        status: p.status || "OPEN",
+        live_sync: true,
+        live_only: p.live_only !== false && !p.id,
+      }));
+    }
+  }
   if(!rows.length){
-    tb.innerHTML=`<tr><td colspan="14" class="empty">${brokerLabel(selectedBroker)} açık pozisyon yok</td></tr>`;
+    let msg = `${brokerLabel(selectedBroker)} açık pozisyon yok`;
+    if(selectedBroker==="fund" && liveN > 0){
+      msg = `Breakout'ta ${liveN} pozisyon var — worker sync bekleniyor veya yenile (Ctrl+F5)`;
+    } else if(selectedBroker==="fund"){
+      msg = "FON seçili — worker (fund_local_worker.py) çalışıyor mu? Canlı sync ~30 sn";
+    }
+    tb.innerHTML=`<tr><td colspan="14" class="empty">${msg}</td></tr>`;
   } else {
     tb.innerHTML = renderOpenRows(rows);
   }
-  $("canliHint").textContent = rows.length+" açık · 5 sn yenileme";
+  $("canliHint").textContent = rows.length+" açık · 5 sn yenileme"
+    + (d.fund_live && d.fund_live.updated_at && selectedBroker==="fund"
+      ? " · Breakout sync "+tstr(d.fund_live.updated_at)+" ("+(liveN||rows.length)+" terminal)"
+        + fundSyncAgeHint(d.fund_live.updated_at) : "");
 }
 
 async function closePosition(id, symbol, btn){
@@ -849,6 +917,57 @@ function renderHistRows(rows){
   }).join("");
 }
 
+function symTicker(sym){ return (sym||"").replace(/USDT$/i,""); }
+
+function fundDateCell(iso){
+  if(!iso) return "—";
+  try{
+    const d = new Date(iso);
+    const date = d.toLocaleDateString("en-US",{timeZone:"Europe/Istanbul",month:"numeric",day:"numeric",year:"2-digit"});
+    const time = d.toLocaleTimeString("en-US",{timeZone:"Europe/Istanbul",hour:"numeric",minute:"2-digit",hour12:true});
+    return `<div class="fund-dt"><div>${date}</div><div class="fund-dt-time">${time}</div></div>`;
+  }catch{ return "—"; }
+}
+
+function renderFundHistRows(rows){
+  return rows.map(t=>{
+    const sideCls = t.side==="LONG" ? "long" : "short";
+    const sideTxt = t.side==="LONG" ? "Long" : "Short";
+    const tk = symTicker(t.symbol);
+    const pnl = t.pnl_quote;
+    const pct = t.pnl_pct;
+    const pctStr = pct!=null ? `${pct>=0?"+":""}${fmt(pct,2)}%` : "";
+    return `<tr>
+      <td>${fundDateCell(t.opened_at)}</td>
+      <td>${fundDateCell(t.closed_at)}</td>
+      <td><span class="badge ${sideCls}">${sideTxt}</span></td>
+      <td><span class="sym-ticker">${tk}</span></td>
+      <td>${fmt(t.entry,4)} USD</td>
+      <td>${fmt(t.qty,1)} ${tk}</td>
+      <td>${t.exit!=null?fmt(t.exit,4)+" USD":"—"}</td>
+      <td><div class="pnl-stack ${pnlCls(pnl)}"><span>${usd(pnl)}</span>${pctStr?`<span class="pnl-pct">${pctStr}</span>`:""}</div></td>
+      <td class="fund-ref">${t.ref||"—"}</td>
+    </tr>`;
+  }).join("");
+}
+
+const HIST_COLSPAN = 9;
+
+function updateHistTableHead(broker){
+  const table = $("histTable");
+  if(!table) return;
+  const thead = table.querySelector("thead tr");
+  if(broker==="fund"){
+    table.classList.add("fund-hist");
+    thead.innerHTML = `<th>Açılış</th><th>Kapanış</th><th>Yön</th><th>Sembol</th>
+      <th>Giriş</th><th>Miktar</th><th>Çıkış</th><th>PnL</th><th>Ref</th>`;
+  } else {
+    table.classList.remove("fund-hist");
+    thead.innerHTML = `<th>Sembol</th><th>Yön</th><th>Giriş</th><th>Çıkış</th><th>Miktar</th>
+      <th>PnL</th><th>R</th><th>Sonuç</th><th>Kapanış</th>`;
+  }
+}
+
 async function loadHistory(){
   if(!selectedBroker) return;
   const url = `/api/history?broker=${selectedBroker}&page=${historyPage}`+
@@ -866,11 +985,15 @@ async function loadHistory(){
     }
   }
   const tb=$("histTable").querySelector("tbody");
-  if(!d.ok){ tb.innerHTML=`<tr><td colspan="9" class="empty">veri alınamadı</td></tr>`; return; }
+  if(!d.ok){ tb.innerHTML=`<tr><td colspan="${HIST_COLSPAN}" class="empty">veri alınamadı</td></tr>`; return; }
   const rows=d.trades||[];
+  const render = selectedBroker==="fund" ? renderFundHistRows : renderHistRows;
+  const emptyMsg = selectedBroker==="fund"
+    ? "Bu dönemde kapalı fon işlemi yok"
+    : "2 Temmuz 2026 sonrası kapalı işlem yok";
   tb.innerHTML = rows.length
-    ? renderHistRows(rows)
-    : `<tr><td colspan="9" class="empty">2 Temmuz 2026 sonrası kapalı işlem yok</td></tr>`;
+    ? render(rows)
+    : `<tr><td colspan="${HIST_COLSPAN}" class="empty">${emptyMsg}</td></tr>`;
   const p=d.pagination||{};
   const totalPages=Math.max(1, Number(p.total_pages)||1);
   $("histPageInfo").textContent=`Sayfa ${historyPage} / ${totalPages} · ${Number(p.total)||0} işlem`;
@@ -900,7 +1023,7 @@ const BOOLS=["trading_enabled","allow_long","allow_short","alerts_enabled","ayni
 const NUMS=["default_risk_yuzde","futures_leverage","default_stop_yuzde","default_tp_r",
             "slippage_accept_pct","slippage_max_pct","slippage_wait_seconds","min_stop_mesafe_pct",
             "fund_risk_r","fund_paper_balance_usdt"];
-const FUND_SYMBOL_POOL=["DOGEUSDT","XRPUSDT","AVAXUSDT","HYPEUSDT","LINKUSDT","INJUSDT","AAVEUSDT","FARTCOINUSDT","GRAMUSDT","TAOUSDT","ZECUSDT"];
+const FUND_SYMBOL_POOL=["DOGEUSDT","XRPUSDT","NEARUSDT","HBARUSDT","FILUSDT","CRVUSDT","ADAUSDT","AVAXUSDT","HYPEUSDT","LINKUSDT","INJUSDT","AAVEUSDT","FARTCOINUSDT","GRAMUSDT","TAOUSDT","ZECUSDT"];
 const FUND_SYMBOL_MAX=FUND_SYMBOL_POOL.length;
 
 function ensureFundSymbolToggles(){
@@ -1185,7 +1308,10 @@ async function guardAuth(){
 setInterval(()=>{
   if(!selectedBroker){ loadPickSummaries(); return; }
   if(activePage==="canli") loadPositions();
-  else if(activePage==="genel"){ loadHealth(); loadSummary(); }
+  else if(activePage==="genel"){
+    loadHealth(); loadSummary();
+    if(selectedBroker==="fund") loadFundStatus();
+  }
 }, 5000);
 $("canliRefresh").addEventListener("click", loadPositions);
 $("raporRefresh").addEventListener("click", loadHistory);

@@ -50,43 +50,50 @@ def _headless(settings: Any) -> bool:
 
 def _watch_headless(settings: Any) -> bool:
     """
-    Watchlist arka plan taraması — varsayılan headless (12–30 sn'de bir açılır).
-    Emir basarken BREAKOUT_PLAYWRIGHT_HEADLESS=false kalabilir.
+    Canlı sync + watchlist — varsayılan arka plan (pencere yok).
+    Emir basma ayrı: BREAKOUT_PLAYWRIGHT_HEADLESS.
     """
-    env = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "").strip().lower()
-    if env in ("0", "false", "no"):
-        return False
-    if env in ("1", "true", "yes"):
-        return True
-    return True
+    env = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "true").strip().lower()
+    return env not in ("0", "false", "no")
+
+
+def _watch_headed_fallback_enabled() -> bool:
+    """Headless Cloudflare'de takılırsa görünür tarayıcı dene (varsayılan kapalı)."""
+    env = (os.environ.get("BREAKOUT_WATCH_HEADED_FALLBACK") or "false").strip().lower()
+    return env in ("1", "true", "yes")
 
 
 def _open_trade_page(page: Any, context: Any, settings: Any, symbol: str, shots: Path):
     from indicator_bot.infrastructure.fund.playwright_terminal import (
+        _normalize_wallet_id,  # noqa: PLC2701 — wallet formatı
         ensure_terminal_open,
         goto_trade_pair,
         trade_url_for,
         wait_for_terminal_trade_ui,
-    )
-    from indicator_bot.infrastructure.fund.playwright_terminal import (
-        _normalize_wallet_id,  # noqa: PLC2701 — wallet formatı
+        wait_through_cloudflare,
     )
 
     wallet = (os.environ.get("BREAKOUT_WALLET_ID") or "").strip()
     if not wallet:
         wallet = (getattr(settings, "breakout_wallet_id", None) or "").strip()
-    if wallet:
-        url = trade_url_for(_normalize_wallet_id(wallet), symbol)
+
+    def _open_via_url(wid: str) -> Any:
+        url = trade_url_for(_normalize_wallet_id(wid), symbol)
         logger.info("Playwright trade URL: %s", url)
         page.goto(url, wait_until="domcontentloaded")
-        page.wait_for_timeout(2000)
-        from indicator_bot.infrastructure.fund.playwright_terminal import (
-            wait_through_cloudflare,
-        )
-
+        page.wait_for_timeout(2500)
         wait_through_cloudflare(page, timeout_ms=90_000)
         wait_for_terminal_trade_ui(page, timeout_ms=120_000)
         return page
+
+    if wallet:
+        try:
+            return _open_via_url(wallet)
+        except TimeoutError:
+            logger.warning(
+                "Trade URL emir formu yüklemedi (wallet=%s) — dashboard yolu denenecek",
+                wallet,
+            )
 
     page.goto(
         "https://portal.breakoutprop.com/app/dashboard",
@@ -96,10 +103,11 @@ def _open_trade_page(page: Any, context: Any, settings: Any, symbol: str, shots:
     if "sign-in" in (page.url or "").lower():
         raise RuntimeError(
             "Breakout oturumu düşmüş (sign-in). "
-            "python scripts/breakout_session_login.py --email-confirm"
+            "python scripts/breakout_session_login.py --imap-auto"
         )
     trade = ensure_terminal_open(page, context, shots_dir=shots)
     goto_trade_pair(trade, symbol)
+    wait_for_terminal_trade_ui(trade, timeout_ms=90_000)
     return trade
 
 
@@ -122,14 +130,24 @@ def _open_terminal_for_scan(
     wallet = (os.environ.get("BREAKOUT_WALLET_ID") or "").strip()
     if not wallet:
         wallet = (getattr(settings, "breakout_wallet_id", None) or "").strip()
-    if wallet:
-        url = trade_url_for(_normalize_wallet_id(wallet), symbol)
+
+    def _open_via_url(wid: str) -> Any:
+        url = trade_url_for(_normalize_wallet_id(wid), symbol)
         logger.info("Playwright scan URL: %s", url)
         page.goto(url, wait_until="domcontentloaded")
         page.wait_for_timeout(2000)
         wait_through_cloudflare(page, timeout_ms=90_000)
         wait_for_terminal_positions_ui(page, timeout_ms=60_000)
         return page
+
+    if wallet:
+        try:
+            return _open_via_url(wallet)
+        except TimeoutError:
+            logger.warning(
+                "Scan URL pozisyon UI yüklemedi (wallet=%s) — dashboard yolu denenecek",
+                wallet,
+            )
 
     page.goto(
         "https://portal.breakoutprop.com/app/dashboard",
@@ -139,7 +157,7 @@ def _open_terminal_for_scan(
     if "sign-in" in (page.url or "").lower():
         raise RuntimeError(
             "Breakout oturumu düşmüş (sign-in). "
-            "python scripts/breakout_session_login.py --email-confirm"
+            "python scripts/breakout_session_login.py --imap-auto"
         )
     trade = ensure_terminal_open(page, context, shots_dir=shots)
     w = _wallet_from_trade_url(trade.url or "") or _normalize_wallet_id(wallet)
@@ -359,6 +377,7 @@ def place_limit_via_playwright(
         dismiss_blocking_overlays,
         ensure_dirs,
         fill_limit_price_qty,
+        fill_order_form_tpsl,
         launch_browser,
         save_storage,
         select_symbol,
@@ -367,6 +386,7 @@ def place_limit_via_playwright(
         shot,
         storage_exists,
         submit_order,
+        wait_for_terminal_trade_ui,
     )
     from indicator_bot.infrastructure.fund.tpsl_ui import (
         dismiss_position_detail,
@@ -406,6 +426,8 @@ def place_limit_via_playwright(
                 set_side(trade, side)
                 set_order_type_limit(trade)
                 fill_limit_price_qty(trade, price=price_s, qty=qty_s)
+                if stop is not None or tp is not None:
+                    fill_order_form_tpsl(trade, stop=stop, tp=tp)
                 shot(trade, paths["shots"], "live_filled")
                 dismiss_blocking_overlays(trade)
                 dismiss_position_detail(trade)
@@ -642,7 +664,7 @@ def try_protect_watch_items(
                 settings=settings,
             )
             try:
-                trade = _open_trade_page(
+                trade = _open_terminal_for_scan(
                     page, context, settings, first_sym, paths["shots"]
                 )
                 dismiss_blocking_overlays(trade)
@@ -769,6 +791,95 @@ def check_fund_open_on_breakout(
 
                 save_storage(context, paths["storage"])
                 return results
+            finally:
+                browser.close()
+
+
+def scan_breakout_live_snapshot(settings: Any) -> dict[str, Any]:
+    """
+    Breakout Terminal canlı özet: cüzdan + açık pozisyon detayları.
+    Worker → sunucu panel senkronu için.
+    Headless Cloudflare'de takılırsa BREAKOUT_WATCH_HEADED_FALLBACK=1 ise bir kez headed dener.
+    """
+    from datetime import datetime, timezone
+
+    last_err: Exception | None = None
+    headless_modes = [_watch_headless(settings)]
+    if headless_modes[0] and _watch_headed_fallback_enabled():
+        headless_modes.append(False)
+    for headless in headless_modes:
+        try:
+            snap = _scan_breakout_live_snapshot_once(settings, headless=headless)
+            if not headless and _watch_headless(settings):
+                logger.info("Canlı sync headed modda başarılı (headless Cloudflare)")
+            return snap
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            low = str(exc).lower()
+            if headless and any(k in low for k in ("cloudflare", "bot koruması")):
+                logger.warning(
+                    "Headless canlı sync Cloudflare — headed ile tekrar denenecek"
+                )
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("Breakout canlı sync başarısız")
+
+
+def _scan_breakout_live_snapshot_once(
+    settings: Any,
+    *,
+    headless: bool,
+) -> dict[str, Any]:
+    from datetime import datetime, timezone
+
+    from playwright.sync_api import sync_playwright
+
+    from indicator_bot.infrastructure.fund.playwright_terminal import (
+        default_paths,
+        dismiss_blocking_overlays,
+        ensure_dirs,
+        launch_browser,
+        save_storage,
+        storage_exists,
+    )
+    from indicator_bot.infrastructure.fund.tpsl_ui import (
+        dismiss_position_detail,
+        list_open_positions_detailed,
+        read_terminal_wallet_summary,
+    )
+
+    data_dir = _data_dir(settings)
+    paths = default_paths(data_dir)
+    ensure_dirs(paths)
+    if not storage_exists(paths["storage"]):
+        raise RuntimeError("Breakout storage yok")
+
+    with _LOCK:
+        with sync_playwright() as p:
+            browser, context, page = launch_browser(
+                p,
+                headless=headless,
+                storage_path=paths["storage"],
+                settings=settings,
+            )
+            try:
+                trade = _open_terminal_for_scan(
+                    page, context, settings, "DOGEUSDT", paths["shots"]
+                )
+                dismiss_blocking_overlays(trade)
+                dismiss_position_detail(trade)
+                wallet = read_terminal_wallet_summary(trade)
+                positions = list_open_positions_detailed(trade)
+                save_storage(context, paths["storage"])
+                return {
+                    "ok": True,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "wallet": wallet,
+                    "positions": positions,
+                    "open_count": len(positions),
+                }
             finally:
                 browser.close()
 

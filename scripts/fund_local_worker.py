@@ -47,6 +47,7 @@ def _http_json(
     token: str,
     body: dict[str, Any] | None = None,
     timeout: float = 60.0,
+    retries: int = 3,
 ) -> dict[str, Any]:
     data = None
     headers = {
@@ -58,20 +59,30 @@ def _http_json(
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            parsed = json.loads(err_body) if err_body else {}
-        except json.JSONDecodeError:
-            parsed = {"error": err_body or str(exc)}
-        parsed.setdefault("ok", False)
-        parsed["_http_status"] = exc.code
-        return parsed
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(err_body) if err_body else {}
+            except json.JSONDecodeError:
+                parsed = {"error": err_body or str(exc)}
+            parsed.setdefault("ok", False)
+            parsed["_http_status"] = exc.code
+            return parsed
+        except (urllib.error.URLError, ConnectionResetError, OSError) as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(min(2.0 * (attempt + 1), 6.0))
+                continue
+            break
+    err_msg = str(last_err) if last_err else "bağlantı hatası"
+    return {"ok": False, "error": err_msg, "_http_status": 0}
 
 
 def _job_expired(payload: dict[str, Any], *, grace_sec: float = 120.0) -> str | None:
@@ -155,6 +166,18 @@ def _process_watchlist(
     try:
         checked = try_protect_watch_items(settings, items, row_timeout_s=8.0)
     except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        low = msg.lower()
+        if any(
+            k in low
+            for k in (
+                "emir formu",
+                "buy/sell/limit",
+                "pozisyonlar sekmesi",
+                "cloudflare",
+            )
+        ):
+            return
         print(f"! watchlist tarama hatası: {exc}")
         save_watchlist(items, WATCHLIST_PATH)
         return
@@ -209,6 +232,100 @@ def _process_watchlist(
     save_watchlist(remaining, WATCHLIST_PATH)
 
 
+def _push_breakout_live_sync(
+    settings: Any,
+    *,
+    server: str,
+    token: str,
+) -> list[dict[str, Any]] | None:
+    """Breakout Terminal canlı özet → sunucu panel + DB upsert. Başarılıysa pozisyon listesi döner."""
+    from indicator_bot.infrastructure.fund.playwright_orders import (
+        scan_breakout_live_snapshot,
+    )
+
+    try:
+        snap = scan_breakout_live_snapshot(settings)
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc).lower()
+        if any(k in msg for k in ("cloudflare", "emir formu", "pozisyonlar", "storage yok")):
+            print(f"! Breakout canlı sync atlandı (Cloudflare/oturum): {exc}")
+            return None
+        print(f"! Breakout canlı sync hatası: {exc}")
+        return None
+
+    positions = snap.get("positions") or []
+    resp = _http_json(
+        "POST",
+        f"{server}/api/fund/live/push",
+        token=token,
+        body=snap,
+        timeout=60.0,
+    )
+    if not resp.get("ok"):
+        print(f"! Breakout live push hata: {resp}")
+        return None
+    db = resp.get("db_sync") or {}
+    n = len(positions)
+    ins = db.get("inserted", 0)
+    rea = db.get("reactivated", 0)
+    if ins or rea:
+        print(f"↻ Breakout canlı sync: {n} pozisyon (DB +{ins} geri_aç:{rea})")
+    elif n:
+        print(f"↻ Breakout canlı sync: {n} açık pozisyon")
+    return positions
+
+
+def _sync_fund_open_positions_from_live(
+    live_positions: list[dict[str, Any]],
+    *,
+    server: str,
+    token: str,
+) -> None:
+    """Canlı sync sonucuna göre DB'de artık Breakout'ta olmayan fund OPEN kayıtlarını kapat."""
+    resp = _http_json(
+        "GET",
+        f"{server}/api/fund/open/list",
+        token=token,
+        timeout=30.0,
+    )
+    if not resp.get("ok"):
+        if resp.get("_http_status") not in (None, 404):
+            print(f"! open sync list hata: {resp}")
+        return
+
+    db_opens = resp.get("positions") or []
+    if not db_opens:
+        return
+
+    visible = {
+        (str(p.get("symbol") or "").upper(), str(p.get("side") or "").upper())
+        for p in live_positions
+        if p.get("symbol") and p.get("side")
+    }
+
+    for it in db_opens:
+        sym = str(it.get("symbol") or "").upper()
+        side = str(it.get("side") or "").upper()
+        pid = it.get("id") or it.get("position_id")
+        if not sym or not side or pid is None:
+            continue
+        if (sym, side) in visible:
+            continue
+        close_resp = _http_json(
+            "POST",
+            f"{server}/api/fund/open/mark-closed",
+            token=token,
+            body={"position_id": pid},
+            timeout=30.0,
+        )
+        if close_resp.get("ok") and not close_resp.get("skipped"):
+            reason = close_resp.get("close_reason", "?")
+            pnl = close_resp.get("pnl_quote")
+            print(f"✓ open sync kapandı {sym} {side} #{pid} → {reason} pnl={pnl}")
+        elif not close_resp.get("ok"):
+            print(f"! open sync kapatma hata {sym} #{pid}: {close_resp}")
+
+
 def _sync_fund_open_positions(
     settings: Any,
     *,
@@ -239,8 +356,17 @@ def _sync_fund_open_positions(
         checked = check_fund_open_on_breakout(settings, positions)
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
-        if "emir formu" in msg.lower():
-            # Sunucu tracker ±%1 ile kapatır; scan yedek — spam yapma.
+        low = msg.lower()
+        if any(
+            k in low
+            for k in (
+                "emir formu",
+                "pozisyonlar sekmesi",
+                "buy/sell/limit",
+                "cloudflare",
+            )
+        ):
+            # Sunucu tracker ±%1 ile kapatır; UI yoksa spam yapma.
             return
         print(f"! open sync Breakout tarama hatası: {exc}")
         return
@@ -319,6 +445,19 @@ def _run_job(
                 {},
                 "place_limit için stop ve tp zorunlu — korumasız emir basılmadı",
             )
+        from indicator_bot.infrastructure.fund.sizing import cap_fund_qty, round_fund_qty
+        from indicator_bot.infrastructure.runtime_config import RuntimeConfig
+
+        rc = RuntimeConfig(str(ROOT / "data" / "runtime_config.json"))
+        cfg = rc.get()
+        bal = float(cfg.get("fund_paper_balance_usdt") or 10_000)
+        max_not = float(cfg.get("fund_max_notional_usdt") or 0) or None
+        qty = cap_fund_qty(qty, price, balance_usdt=bal, max_notional_usdt=max_not)
+        qty = round_fund_qty(qty, price)
+        try:
+            cancel_limits_via_playwright(settings, symbol=symbol)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ! mevcut limit iptal hatası {symbol}: {exc}")
         oid = place_limit_via_playwright(
             settings,
             symbol=symbol,
@@ -416,7 +555,25 @@ def main() -> int:
     print(f"worker_id={args.worker_id}")
     print(f"poll={args.poll}s")
     print("Limit hızlı basılır; fill+TP/SL watchlist ile izlenir (30 sn).")
-    print("Watchlist arka planda headless; emir basarken headed kalır.")
+    wh = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "true").strip().lower()
+    ph = (os.environ.get("BREAKOUT_PLAYWRIGHT_HEADLESS") or "true").strip().lower()
+    watch_headless = wh not in ("0", "false", "no")
+    order_headless = ph not in ("0", "false", "no")
+    print(
+        "Canli sync + watchlist: "
+        + ("headless (arka plan, pencere yok)" if watch_headless else "headed (gorunur tarayici)")
+        + (
+            " · CF fallback=headed acik"
+            if watch_headless
+            and (os.environ.get("BREAKOUT_WATCH_HEADED_FALLBACK") or "").strip().lower()
+            in ("1", "true", "yes")
+            else ""
+        )
+    )
+    print(
+        "Emir basma (place_limit): "
+        + ("headless" if order_headless else "headed (gorunur tarayici)")
+    )
     print("Ctrl+C ile dur.\n")
 
     claim_url = f"{server}/api/fund/jobs/claim"
@@ -426,8 +583,18 @@ def main() -> int:
         try:
             now = time.time()
             if now - last_watch >= WATCH_POLL_SEC:
+                live_positions = _push_breakout_live_sync(
+                    settings, server=server, token=token
+                )
                 _process_watchlist(settings, server=server, token=token)
-                _sync_fund_open_positions(settings, server=server, token=token)
+                if live_positions is not None:
+                    _sync_fund_open_positions_from_live(
+                        live_positions, server=server, token=token
+                    )
+                else:
+                    _sync_fund_open_positions(
+                        settings, server=server, token=token
+                    )
                 last_watch = time.time()
 
             resp = _http_json(

@@ -18,6 +18,43 @@ from indicator_bot.infrastructure.persistence.connection import DbConnectionFact
 
 logger = logging.getLogger(__name__)
 
+_FUND_MAJOR_SYMBOLS = frozenset({"BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"})
+
+
+def _is_fund_ghost_close_row(row: dict[str, Any]) -> bool:
+    """
+    Yanlış parser / open_sync kaynaklı sahte fund kapanışları.
+    Kar raporundan hariç tutulur ve cleanup ile silinebilir.
+    """
+    if (row.get("broker") or "") != "fund":
+        return False
+    strategy = str(row.get("strategy") or "")
+    if strategy == "breakout_live_sync":
+        return True
+    sym = str(row.get("symbol_binance") or row.get("symbol") or "").upper()
+    try:
+        entry = float(row.get("entry_price") if row.get("entry_price") is not None else row.get("entry") or 0)
+        qty = float(row.get("executed_qty") if row.get("executed_qty") is not None else row.get("qty") or 0)
+        pnl = float(row.get("pnl_quote") if row.get("pnl_quote") is not None else 0)
+    except (TypeError, ValueError):
+        return False
+    if sym not in _FUND_MAJOR_SYMBOLS and entry > 50:
+        return True
+    notional = entry * qty
+    if notional > 0 and entry > 1 and (pnl / notional) > 0.5:
+        return True
+    return False
+
+
+def _valid_fund_live_entry(symbol: str, entry: float | None) -> bool:
+    """Canlı sync giriş fiyatı doğrulama — size_usd yanlış parse edilirse reddet."""
+    if entry is None or entry <= 0:
+        return False
+    sym = str(symbol or "").upper()
+    if sym not in _FUND_MAJOR_SYMBOLS and entry > 50:
+        return False
+    return True
+
 
 class SqlitePositionRepository:
     """SQLite tabanlı pozisyon ve olay depolama."""
@@ -349,7 +386,7 @@ class SqlitePositionRepository:
         sql = """
             SELECT id, symbol_binance, side, entry_price, close_price, executed_qty,
                    pnl_quote, pnl_r, close_reason, status, opened_at, closed_at,
-                   broker
+                   broker, strategy
             FROM positions
             WHERE status LIKE 'CLOSED%'
         """
@@ -371,24 +408,36 @@ class SqlitePositionRepository:
         sql += " ORDER BY closed_at DESC LIMIT ? OFFSET ?"
         params.extend((limit, max(0, offset)))
         rows = conn.execute(sql, params).fetchall()
-        return [
-            {
+        out: list[dict] = []
+        for r in rows:
+            if broker == "fund" and _is_fund_ghost_close_row(dict(r)):
+                continue
+            entry = r["entry_price"]
+            qty = r["executed_qty"]
+            pnl = r["pnl_quote"]
+            pnl_pct = None
+            if entry and qty and pnl is not None:
+                notional = float(entry) * float(qty)
+                if notional > 0:
+                    pnl_pct = round(float(pnl) / notional * 100, 2)
+            out.append({
                 "id": r["id"],
                 "symbol": r["symbol_binance"],
                 "side": r["side"],
                 "broker": r["broker"] or "binance",
-                "entry": r["entry_price"],
+                "entry": entry,
                 "exit": r["close_price"],
-                "qty": r["executed_qty"],
-                "pnl_quote": r["pnl_quote"],
+                "qty": qty,
+                "pnl_quote": pnl,
+                "pnl_pct": pnl_pct,
                 "pnl_r": r["pnl_r"],
                 "reason": r["close_reason"],
                 "status": r["status"],
                 "opened_at": r["opened_at"],
                 "closed_at": r["closed_at"],
-            }
-            for r in rows
-        ]
+                "ref": r["strategy"],
+            })
+        return out
 
     def count_closed(
         self,
@@ -398,26 +447,24 @@ class SqlitePositionRepository:
         closed_since: str | None = None,
         opened_since: str | None = None,
     ) -> int:
-        """Filtrelere uyan kapanmış işlem sayısı."""
-        conn = self._cf.get()
-        sql = "SELECT COUNT(*) AS n FROM positions WHERE status LIKE 'CLOSED%'"
-        params: list = []
-        if broker:
-            sql += " AND broker = ?"
-            params.append(broker)
-        if closed_since:
-            sql += " AND closed_at >= ?"
-            params.append(closed_since)
-        if opened_since:
-            sql += " AND opened_at >= ?"
-            params.append(opened_since)
-        if not include_cancelled:
-            sql += """
-                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
-                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
-            """
-        row = conn.execute(sql, params).fetchone()
-        return int(row["n"] if row else 0)
+        """Filtrelere uyan kapanmış işlem sayısı (fund hayalet kayıtları hariç)."""
+        if broker != "fund":
+            return self._count_closed_raw(
+                broker=broker,
+                include_cancelled=include_cancelled,
+                closed_since=closed_since,
+                opened_since=opened_since,
+            )
+        return len(
+            self.list_closed(
+                limit=10000,
+                broker="fund",
+                include_cancelled=include_cancelled,
+                offset=0,
+                closed_since=closed_since,
+                opened_since=opened_since,
+            )
+        )
 
     def pnl_summary(
         self,
@@ -435,7 +482,8 @@ class SqlitePositionRepository:
 
         conn = self._cf.get()
         sql = """
-            SELECT pnl_quote, closed_at, close_reason, status
+            SELECT pnl_quote, closed_at, close_reason, status, broker, strategy,
+                   symbol_binance, entry_price, executed_qty
             FROM positions
             WHERE status LIKE 'CLOSED%' AND pnl_quote IS NOT NULL
         """
@@ -470,6 +518,8 @@ class SqlitePositionRepository:
         total_trades = 0
 
         for r in rows:
+            if broker == "fund" and _is_fund_ghost_close_row(dict(r)):
+                continue
             pnl = r["pnl_quote"]
             if pnl is None:
                 continue
@@ -506,6 +556,83 @@ class SqlitePositionRepository:
             "broker": broker or "all",
             "include_cancelled": include_cancelled,
         }
+
+    def _count_closed_raw(
+        self,
+        broker: str | None = None,
+        *,
+        include_cancelled: bool = True,
+        closed_since: str | None = None,
+        opened_since: str | None = None,
+    ) -> int:
+        conn = self._cf.get()
+        sql = "SELECT COUNT(*) AS n FROM positions WHERE status LIKE 'CLOSED%'"
+        params: list = []
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        if closed_since:
+            sql += " AND closed_at >= ?"
+            params.append(closed_since)
+        if opened_since:
+            sql += " AND opened_at >= ?"
+            params.append(opened_since)
+        if not include_cancelled:
+            sql += """
+                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
+                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
+            """
+        row = conn.execute(sql, params).fetchone()
+        return int(row["n"] if row else 0)
+
+    def _delete_position_cascade(self, position_id: int) -> None:
+        conn = self._cf.get()
+        with conn:
+            conn.execute(
+                "DELETE FROM position_events WHERE position_id = ?",
+                (position_id,),
+            )
+            conn.execute("DELETE FROM positions WHERE id = ?", (position_id,))
+
+    def cleanup_fund_ghost_closes(self) -> dict[str, Any]:
+        """
+        Sahte fund kapanışlarını sil + açık pozisyonla çakışan eski kapalı kayıtları temizle.
+        """
+        conn = self._cf.get()
+        deleted: list[int] = []
+
+        rows = conn.execute(
+            """
+            SELECT id, symbol_binance, side, entry_price, executed_qty, pnl_quote,
+                   strategy, broker, status
+            FROM positions
+            WHERE broker = 'fund' AND status LIKE 'CLOSED%'
+            """
+        ).fetchall()
+        for r in rows:
+            if _is_fund_ghost_close_row(dict(r)):
+                self._delete_position_cascade(int(r["id"]))
+                deleted.append(int(r["id"]))
+
+        opens = conn.execute(
+            "SELECT symbol_binance, side FROM positions WHERE broker='fund' AND status='OPEN'"
+        ).fetchall()
+        for o in opens:
+            dupes = conn.execute(
+                """
+                SELECT id FROM positions
+                WHERE broker='fund' AND status LIKE 'CLOSED%'
+                  AND symbol_binance=? AND side=?
+                """,
+                (o["symbol_binance"], o["side"]),
+            ).fetchall()
+            for d in dupes:
+                pid = int(d["id"])
+                if pid not in deleted:
+                    self._delete_position_cascade(pid)
+                    deleted.append(pid)
+
+        return {"deleted_ids": deleted, "deleted_count": len(deleted)}
 
     @staticmethod
     def _parse_dt(value: str | None):
@@ -754,3 +881,202 @@ class SqlitePositionRepository:
             (position_id, kind),
         ).fetchone()
         return row["at"] if row else None
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Breakout canlı senkron
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def find_fund_active_by_symbol_side(
+        self, symbol_binance: str, side: str
+    ) -> OpenPositionRow | None:
+        """Fund OPEN/PENDING — sembol + yön."""
+        conn = self._cf.get()
+        row = conn.execute(
+            """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE broker = 'fund' AND symbol_binance = ? AND side = ?
+              AND status IN ('OPEN', 'PENDING')
+            ORDER BY id DESC LIMIT 1
+            """,
+            (symbol_binance.upper(), side.upper()),
+        ).fetchone()
+        return self._row_to_open_position(row) if row else None
+
+    def find_last_fund_by_symbol_side(
+        self, symbol_binance: str, side: str
+    ) -> OpenPositionRow | None:
+        """Fund son kayıt — sembol + yön (CLOSED dahil)."""
+        conn = self._cf.get()
+        row = conn.execute(
+            """
+            SELECT id, symbol_binance, side, timeframe, strategy,
+                   entry_price, executed_qty, stop_price, tp_price,
+                   tp_order_id, sl_order_id, opened_at, broker, status,
+                   planned_r, limit_expires_at, entry_order_id
+            FROM positions
+            WHERE broker = 'fund' AND symbol_binance = ? AND side = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (symbol_binance.upper(), side.upper()),
+        ).fetchone()
+        return self._row_to_open_position(row) if row else None
+
+    def update_fund_live_fields(
+        self,
+        position_id: int,
+        *,
+        entry_price: float | None = None,
+        executed_qty: float | None = None,
+        stop_price: float | None = None,
+        tp_price: float | None = None,
+    ) -> None:
+        """Breakout taramasından gelen güncel entry/qty/stop/tp."""
+        sets: list[str] = []
+        params: list[Any] = []
+        if entry_price is not None:
+            sets.append("entry_price = ?")
+            params.append(float(entry_price))
+        if executed_qty is not None:
+            sets.append("executed_qty = ?")
+            params.append(float(executed_qty))
+        if stop_price is not None:
+            sets.append("stop_price = ?")
+            params.append(float(stop_price))
+        if tp_price is not None:
+            sets.append("tp_price = ?")
+            params.append(float(tp_price))
+        if not sets:
+            return
+        params.append(int(position_id))
+        conn = self._cf.get()
+        with conn:
+            conn.execute(
+                f"UPDATE positions SET {', '.join(sets)} WHERE id = ?",
+                params,
+            )
+
+    def sync_fund_opens_from_breakout(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        opened_at_iso: str,
+    ) -> dict[str, int]:
+        """
+        Breakout Terminal'deki açık pozisyonları DB ile eşitle.
+        Eksik olanları OPEN olarak ekler; mevcutları günceller; yanlış kapanmışları açar.
+        """
+        from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
+
+        inserted = updated = reactivated = 0
+        conn = self._cf.get()
+
+        for raw in items:
+            sym = str(raw.get("symbol") or "").upper()
+            side = str(raw.get("side") or "").upper()
+            if not sym or side not in ("LONG", "SHORT"):
+                continue
+            entry = raw.get("entry")
+            try:
+                entry_f = float(entry) if entry is not None else None
+            except (TypeError, ValueError):
+                entry_f = None
+            qty = raw.get("qty")
+            size_usd = raw.get("size_usd")
+            try:
+                qty_f = float(qty) if qty is not None else None
+            except (TypeError, ValueError):
+                qty_f = None
+            if qty_f is None and size_usd is not None and entry_f:
+                try:
+                    qty_f = float(size_usd) / float(entry_f)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    qty_f = None
+
+            stop_f = tp_f = None
+            if entry_f is not None:
+                stop_f, tp_f = fund_effective_stop_tp(entry_f, side, None, None)
+
+            active = self.find_fund_active_by_symbol_side(sym, side)
+            if active is not None:
+                self.update_fund_live_fields(
+                    active.id,
+                    entry_price=entry_f,
+                    executed_qty=qty_f,
+                    stop_price=stop_f,
+                    tp_price=tp_f,
+                )
+                updated += 1
+                continue
+
+            last = self.find_last_fund_by_symbol_side(sym, side)
+            if last is not None and last.status not in ("OPEN", "PENDING"):
+                ok = self.activate_fund_fill(
+                    last.id,
+                    entry_price=entry_f or float(last.entry_price or 0),
+                    executed_qty=qty_f or float(last.executed_qty or 0),
+                    stop_price=stop_f or last.stop_price,
+                    tp_price=tp_f or last.tp_price,
+                )
+                if ok:
+                    reactivated += 1
+                continue
+
+            if entry_f is None or qty_f is None:
+                continue
+            if not _valid_fund_live_entry(sym, entry_f):
+                logger.warning(
+                    "sync_fund_opens skip invalid entry sym=%s entry=%s",
+                    sym, entry_f,
+                )
+                continue
+
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO signals (
+                        received_at, symbol_tv, side, timeframe, strategy,
+                        raw_payload, accepted, rejection_reason, mode, broker
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 'fund_live_sync', 'fund')
+                    """,
+                    (
+                        opened_at_iso,
+                        sym,
+                        side,
+                        None,
+                        "breakout_live_sync",
+                        json.dumps({"source": "breakout_live_sync"}, ensure_ascii=False),
+                    ),
+                )
+                sig_id = int(cur.lastrowid)
+                conn.execute(
+                    """
+                    INSERT INTO positions (
+                        signal_id, opened_at, symbol_binance, side, timeframe, strategy,
+                        broker, entry_price, executed_qty, stop_price, tp_price,
+                        status, planned_r
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'fund', ?, ?, ?, ?, 'OPEN', 1.0)
+                    """,
+                    (
+                        sig_id,
+                        opened_at_iso,
+                        sym,
+                        side,
+                        None,
+                        "breakout_live_sync",
+                        entry_f,
+                        qty_f,
+                        stop_f,
+                        tp_f,
+                    ),
+                )
+            inserted += 1
+
+        return {
+            "inserted": inserted,
+            "updated": updated,
+            "reactivated": reactivated,
+        }

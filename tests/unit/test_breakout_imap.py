@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from indicator_bot.infrastructure.fund.email_inbox import (
     extract_links_and_codes,
+    find_confirm_link,
     looks_like_breakout_mail,
     parse_magic_mail,
 )
@@ -51,3 +52,22 @@ class TestParse:
         assert looks_like_breakout_mail(
             subject="Login", from_addr="x@breakoutprop.com", body=""
         )
+
+
+class TestConfirmLink:
+    def test_anchor_text_match(self):
+        body = (
+            '<a href="https://auth.privy.io/api/v1/passwordless/confirm?token=abc">42</a>'
+            " other numbers 17 99"
+        )
+        assert find_confirm_link(body, "42") == (
+            "https://auth.privy.io/api/v1/passwordless/confirm?token=abc"
+        )
+
+    def test_href_contains_number(self):
+        body = "Click https://portal.breakoutprop.com/verify?code=77&x=1 for login"
+        assert find_confirm_link(body, "77") is not None
+
+    def test_wrong_number_returns_none(self):
+        body = '<a href="https://auth.privy.io/x">17</a>'
+        assert find_confirm_link(body, "42") is None

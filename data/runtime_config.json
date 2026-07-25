@@ -15,6 +15,7 @@
   "binance_enabled": false,
   "fund_enabled": true,
   "fund_risk_r": 0.5,
-  "fund_symbols": ["DOGEUSDT", "XRPUSDT"],
+  "fund_max_notional_usdt": 200.0,
+  "fund_symbols": ["DOGEUSDT", "XRPUSDT", "ADAUSDT", "FILUSDT", "CRVUSDT", "HYPEUSDT", "NEARUSDT", "HBARUSDT"],
   "fund_paper_balance_usdt": 10000.0
 }

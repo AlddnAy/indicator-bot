@@ -76,7 +76,18 @@ def add_watch_item(
     expires_at: str | None = None,
 ) -> list[dict[str, Any]]:
     key = str(client_order_id)
-    out = [it for it in items if str(it.get("client_order_id")) != key]
+    sym_u = symbol.upper()
+    side_u = side.upper()
+    # Aynı sembol+yön için eski bekleyen kayıtları kaldır (çift limit önleme).
+    out = [
+        it for it in items
+        if str(it.get("client_order_id")) != key
+        and not (
+            str(it.get("symbol", "")).upper() == sym_u
+            and str(it.get("side", "")).upper() == side_u
+            and not it.get("filled")
+        )
+    ]
     out.append(
         {
             "client_order_id": key,

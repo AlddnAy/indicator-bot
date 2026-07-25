@@ -15,6 +15,11 @@ from __future__ import annotations
 FUND_SYMBOL_POOL: tuple[str, ...] = (
     "DOGEUSDT",
     "XRPUSDT",
+    "NEARUSDT",
+    "HBARUSDT",
+    "FILUSDT",
+    "CRVUSDT",
+    "ADAUSDT",
     "AVAXUSDT",
     "HYPEUSDT",
     "LINKUSDT",

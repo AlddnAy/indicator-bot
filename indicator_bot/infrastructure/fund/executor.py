@@ -147,6 +147,22 @@ class BreakoutFundExecutor:
                 error=f"Fon boyutlandırma: {size_err}",
             )
 
+        from indicator_bot.infrastructure.fund.sizing import cap_fund_qty, round_fund_qty
+
+        bal = self._paper_balance()
+        max_not = None
+        if self._runtime is not None:
+            try:
+                max_not = float(self._runtime.get().get("fund_max_notional_usdt") or 0)
+            except (TypeError, ValueError):
+                max_not = None
+            if max_not is not None and max_not <= 0:
+                max_not = None
+        qty = cap_fund_qty(
+            float(qty), float(entry), balance_usdt=bal, max_notional_usdt=max_not
+        )
+        qty = round_fund_qty(qty, float(entry))
+
         wait_secs = timeframe_wait_seconds(signal.timeframe)
         expires = datetime.now(timezone.utc) + timedelta(seconds=wait_secs)
         expires_iso = expires.isoformat()

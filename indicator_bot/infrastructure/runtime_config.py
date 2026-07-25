@@ -51,7 +51,7 @@ DEFAULTS: dict = {
     # CANCELLED (dolmamış limit) geçmiş + PnL özetine dahil edilsin mi?
     "include_cancelled_in_pnl": False,
     # Fon paneli: bu tarihten (YYYY-MM-DD) önce açılan fund işlemleri gizlenir.
-    "fund_panel_since": "2026-07-21",
+    "fund_panel_since": "2026-07-20",
     # Mesdicator: islem vs entry/stop/tp + alarm adı tutarlılık kontrolü.
     "signal_coherence_check": True,
     # off | strict (reddet) | repair (seviyelere güven, islem düzelt)

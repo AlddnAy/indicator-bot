@@ -43,3 +43,52 @@ def get_futures_position_amt(settings: Settings, symbol: str) -> float | None:
                 return None
     # Sembol listede yoksa pozisyon yok demektir (0).
     return 0.0
+
+
+def list_futures_open_positions(settings: Settings) -> list[dict]:
+    """
+    Binance Futures tüm açık pozisyonlar (positionAmt != 0).
+    Panel canlı gösterim — DB'de olmayanları tamamlar.
+    """
+    if not settings.binance_api_key or not settings.binance_api_secret:
+        return []
+    status, data = signed_request(settings, "GET", "/fapi/v2/positionRisk", {})
+    if status != 200 or not isinstance(data, list):
+        logger.warning("Futures positionRisk list status=%s", status)
+        return []
+    out: list[dict] = []
+    for p in data:
+        if not isinstance(p, dict):
+            continue
+        try:
+            amt = float(p.get("positionAmt") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if abs(amt) < 1e-12:
+            continue
+        sym = str(p.get("symbol") or "").upper()
+        if not sym:
+            continue
+        side = "LONG" if amt > 0 else "SHORT"
+        try:
+            entry = float(p.get("entryPrice") or 0.0)
+        except (TypeError, ValueError):
+            entry = None
+        try:
+            mark = float(p.get("markPrice") or 0.0)
+        except (TypeError, ValueError):
+            mark = None
+        try:
+            pnl = float(p.get("unRealizedProfit") or 0.0)
+        except (TypeError, ValueError):
+            pnl = None
+        out.append({
+            "symbol": sym,
+            "side": side,
+            "entry": entry,
+            "mark": mark,
+            "qty": abs(amt),
+            "pnl_quote": pnl,
+            "leverage": p.get("leverage"),
+        })
+    return out

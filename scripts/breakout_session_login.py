@@ -2,14 +2,12 @@
 """
 Breakout oturum kurulumu.
 
-Önerilen (ekran sayısı → mailden işaretle):
-  python scripts/breakout_session_login.py --email-confirm
+Tam otomatik (IMAP — önerilen):
+  python scripts/breakout_session_login.py --imap-auto
+  (.env: BREAKOUT_EMAIL + BREAKOUT_IMAP_PASSWORD)
 
-Akış:
-  1) Bot portal'a BREAKOUT_EMAIL yazar
-  2) Ekranda çıkan sayıyı konsola (ve varsa Telegram'a) yazar
-  3) Sen Gmail'de aynı sayıyı işaretlersin
-  4) Dashboard gelince oturum kaydedilir
+Manuel (ekran sayısı → mailden işaretle):
+  python scripts/breakout_session_login.py --email-confirm
 """
 
 from __future__ import annotations
@@ -67,9 +65,14 @@ def main() -> int:
     parser.add_argument(
         "--email-confirm",
         action="store_true",
-        help="E-posta yaz → ekran sayısını söyle → mailden işaretle (önerilen)",
+        help="E-posta yaz → ekran sayısını göster → mailden elle işaretle",
     )
-    parser.add_argument("--auto-email", action="store_true", help="Eski IMAP magic-link denemesi")
+    parser.add_argument(
+        "--imap-auto",
+        action="store_true",
+        help="IMAP ile tam otomatik (ekran sayısı + mail linki)",
+    )
+    parser.add_argument("--auto-email", action="store_true", help="Eski magic-link IMAP modu")
     parser.add_argument("--imap-test", action="store_true")
     parser.add_argument("--mail-timeout", type=int, default=180)
     parser.add_argument(
@@ -83,11 +86,12 @@ def main() -> int:
     from indicator_bot.infrastructure.fund.email_inbox import (
         BreakoutImapInbox,
         imap_config_from_settings,
+        imap_configured,
     )
 
     settings = load_settings()
 
-    if args.imap_test or args.auto_email:
+    if args.imap_test or args.imap_auto or args.auto_email:
         cfg = imap_config_from_settings(settings)
         if not cfg.user or not cfg.password:
             print(
@@ -114,6 +118,7 @@ def main() -> int:
         ensure_dirs,
         launch_browser,
         login_email_confirm_flow,
+        login_imap_email_confirm_flow,
         page_looks_like_terminal,
         save_storage,
         shot,
@@ -127,24 +132,45 @@ def main() -> int:
     timeout_ms = max(1, args.timeout_min) * 60_000
     email_addr = (settings.breakout_email or os.environ.get("BREAKOUT_EMAIL") or "").strip()
 
-    # Varsayılan: e-posta tanımlıysa email-confirm
+    # Varsayılan: IMAP şifresi varsa tam otomatik; yoksa email-confirm
+    use_imap = args.imap_auto or (
+        imap_configured(settings)
+        and not args.email_confirm
+        and not args.auto_email
+        and not args.imap_test
+    )
     use_confirm = args.email_confirm or (
-        bool(email_addr) and not args.auto_email and not args.imap_test
+        bool(email_addr)
+        and not use_imap
+        and not args.auto_email
+        and not args.imap_test
     )
 
     print("=== Breakout oturum kurulumu ===")
     print(f"Portal:  {args.portal_url}")
     print(f"Storage: {paths['storage']}")
-    if use_confirm:
-        print("Mod:     EMAIL-CONFIRM (ekran sayısı → mailden işaretle)")
+    if use_imap:
+        print("Mod:     IMAP-AUTO (ekran sayısı + mail linki)")
+        print(f"E-posta: {email_addr or '(eksik!)'}")
+    elif use_confirm:
+        print("Mod:     EMAIL-CONFIRM (ekran sayısı → mailden elle işaretle)")
         print(f"E-posta: {email_addr or '(eksik!)'}")
     elif args.auto_email:
-        print("Mod:     AUTO-EMAIL (IMAP)")
+        print("Mod:     AUTO-EMAIL (eski magic-link IMAP)")
     else:
         print("Mod:     MANUEL")
     print()
 
-    if use_confirm and not email_addr:
+    if use_imap and not imap_configured(settings):
+        print(
+            "IMAP eksik (.env):\n"
+            "  BREAKOUT_EMAIL=aldnn.ay@gmail.com\n"
+            "  BREAKOUT_IMAP_PASSWORD=xxxx xxxx xxxx xxxx  # Gmail uygulama şifresi\n"
+            "Test: python scripts/breakout_session_login.py --imap-test"
+        )
+        return 1
+
+    if (use_confirm or use_imap) and not email_addr:
         print("BREAKOUT_EMAIL .env'de yok. Örnek:")
         print("  BREAKOUT_EMAIL=kgndz22@gmail.com")
         return 1
@@ -187,7 +213,20 @@ def main() -> int:
             p, headless=args.headless, storage_path=None
         )
         try:
-            if use_confirm:
+            if use_imap:
+                inbox = BreakoutImapInbox(imap_config_from_settings(settings))
+                print(f"E-posta: {email_addr} — IMAP otomatik onay…")
+                state = login_imap_email_confirm_flow(
+                    page,
+                    context,
+                    email_addr=email_addr,
+                    inbox=inbox,
+                    mail_timeout_sec=float(args.mail_timeout),
+                    timeout_ms=timeout_ms,
+                    shots_dir=paths["shots"],
+                )
+                print(f"✓ IMAP otomatik giriş: {state}")
+            elif use_confirm:
                 print(f"E-posta yazılıyor: {email_addr}")
                 print("Ekran sayısı bekleniyor…")
                 state = login_email_confirm_flow(

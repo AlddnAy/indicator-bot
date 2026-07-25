@@ -60,6 +60,7 @@ if p.is_file():
 # Yeni özellikler — yoksa ekle, var olanı EZME
 data.setdefault("signal_coherence_check", True)
 data.setdefault("signal_coherence_mode", "repair")
+data.setdefault("fund_panel_since", "2026-07-20")
 p.parent.mkdir(parents=True, exist_ok=True)
 p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print("runtime_config merge OK (existing settings kept)")

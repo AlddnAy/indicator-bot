@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Breakout referans + işlem verisi (kullanıcı listesi + canlı 3 pozisyon).
+# Breakout referans + işlem verisi (kullanıcı listesi 2026-07-20 — 2026-07-25).
 # Saatler TR (UTC+3) → UTC ISO olarak saklanır.
 _TZ_TR = timezone(timedelta(hours=3))
 
@@ -40,6 +40,12 @@ def _sym(ticker: str) -> str:
 
 # (ref, open_m,d,y, open_h,m,ap, close_m,d,y, close_h,m,ap, side, ticker, entry, qty, exit, net_pnl)
 _CLOSED = [
+    ("XT26K4E", 7, 25, 2026, 3, 8, "AM", 7, 25, 2026, 8, 44, "AM", "SHORT", "NEAR", 1.808, 2479.3, 1.800, 16.25),
+    ("XTHRVYF", 7, 25, 2026, 3, 5, "AM", 7, 25, 2026, 6, 50, "AM", "SHORT", "FARTCOIN", 0.1251, 38191.0, 0.1236, 53.48),
+    ("XT4WFEL", 7, 24, 2026, 6, 45, "PM", 7, 24, 2026, 8, 10, "PM", "SHORT", "INJ", 5.230, 812.9, 5.150, 60.87),
+    ("XTXYX6C", 7, 24, 2026, 9, 31, "AM", 7, 24, 2026, 10, 21, "AM", "LONG", "INJ", 5.376, 809.8, 5.432, 41.87),
+    ("XTWZ6QL", 7, 24, 2026, 7, 2, "AM", 7, 24, 2026, 4, 5, "PM", "LONG", "XRP", 1.1096, 3990.0, 1.0963, -56.59),
+    ("XTXAF6A", 7, 24, 2026, 7, 1, "AM", 7, 24, 2026, 10, 11, "AM", "SHORT", "LINK", 8.447, 520.6, 8.547, -55.60),
     ("XTDGEXR", 7, 24, 2026, 6, 59, "AM", 7, 24, 2026, 7, 23, "AM", "SHORT", "HYPE", 58.16, 78.4, 58.51, -30.91),
     ("XTXE35G", 7, 23, 2026, 5, 11, "PM", 7, 23, 2026, 7, 32, "PM", "SHORT", "HYPE", 59.34, 71.3, 58.63, 47.59),
     ("XT6D6OE", 7, 23, 2026, 11, 17, "AM", 7, 23, 2026, 1, 56, "PM", "SHORT", "NEAR", 1.868, 2485.4, 1.890, -58.42),
@@ -55,15 +61,14 @@ _CLOSED = [
     ("XTHMMRS", 7, 21, 2026, 11, 36, "PM", 7, 22, 2026, 7, 20, "AM", "SHORT", "LINK", 8.630, 491.0, 8.734, -54.48),
     ("XTP4Q6Z", 7, 21, 2026, 10, 56, "PM", 7, 22, 2026, 1, 1, "AM", "LONG", "XRP", 1.1551, 3666.0, 1.1410, -54.94),
     ("XTVPBIC", 7, 21, 2026, 11, 55, "AM", 7, 21, 2026, 8, 46, "PM", "LONG", "LINK", 8.707, 486.6, 8.602, -54.47),
+    ("XTDH3ZX", 7, 21, 2026, 1, 0, "AM", 7, 21, 2026, 7, 43, "AM", "LONG", "XRP", 1.1120, 3809.0, 1.1244, 43.82),
+    ("XTL5L6Z", 7, 20, 2026, 4, 28, "PM", 7, 20, 2026, 6, 46, "PM", "SHORT", "DOGE", 0.07242, 58502.0, 0.07329, -54.31),
+    ("XTFUTRY", 7, 20, 2026, 4, 25, "PM", 7, 20, 2026, 6, 43, "PM", "LONG", "HYPE", 60.94, 69.5, 61.67, 47.30),
+    ("XTVNP7I", 7, 20, 2026, 1, 20, "PM", 7, 20, 2026, 2, 34, "PM", "SHORT", "HYPE", 60.78, 71.5, 61.10, -25.83),
 ]
 
-# Canlı Breakout pozisyonları (ekran görüntüsü 2026-07-24).
-_OPEN = [
-    # ref, opened (tahmini — Breakout'ta tam saat yok), side, ticker, entry, qty
-    ("XT-LIVE-XRP", 7, 24, 2026, 8, 0, "AM", "LONG", "XRP", 1.1096, 4009.05),
-    ("XT-LIVE-INJ", 7, 24, 2026, 8, 0, "AM", "LONG", "INJ", 5.376, 812.66),
-    ("XT-LIVE-LINK", 7, 24, 2026, 8, 0, "AM", "SHORT", "LINK", 8.447, 523.06),
-]
+# Tüm işlemler kapalı — canlı açık pozisyon yok.
+_OPEN: list[tuple] = []
 
 
 def _close_reason(net_pnl: float) -> tuple[str, str]:
@@ -82,7 +87,6 @@ def _estimate_pnl_r(side: str, entry: float, exit_p: float, qty: float, net_pnl:
     move = (exit_p - entry) if is_long else (entry - exit_p)
     if abs(move) < 1e-12:
         return 0.0
-    # Breakout tipik ~1R ≈ |net_pnl| when winner
     if abs(net_pnl) > 1:
         return round(net_pnl / 50.0, 4)
     return round(move / (entry * 0.01), 4)

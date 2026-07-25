@@ -102,6 +102,23 @@ def position_row_visible(page: Any, *, symbol: str, side: str | None) -> bool:
     )
 
 
+def _position_scan_tickers() -> list[str]:
+    """Breakout pozisyon listesinde aranacak ticker kısaltmaları."""
+    from indicator_bot.infrastructure.fund.symbol_allowlist import FUND_SYMBOL_POOL
+
+    tickers: list[str] = []
+    seen: set[str] = set()
+    for sym in FUND_SYMBOL_POOL:
+        base = symbol_needle(sym)
+        if base and base not in seen:
+            seen.add(base)
+            tickers.append(base)
+    for extra in ("BTC", "ETH"):
+        if extra not in seen:
+            tickers.append(extra)
+    return tickers
+
+
 def list_open_positions_on_page(page: Any) -> set[tuple[str, str]]:
     """
     Pozisyonlar sekmesindeki açık işlemler: {(XRPUSDT, LONG), ...}.
@@ -110,10 +127,10 @@ def list_open_positions_on_page(page: Any) -> set[tuple[str, str]]:
     dismiss_position_detail(page)
     open_positions_tab(page)
     page.wait_for_timeout(400)
+    tickers = _position_scan_tickers()
     raw = page.evaluate(
-        """() => {
+        """({ tickers }) => {
           const out = [];
-          const tickers = ['XRP','INJ','LINK','HYPE','DOGE','NEAR','AVAX','BTC','ETH','GRAM','TAO','ZEC','AAVE','FARTCOIN'];
           for (const el of document.querySelectorAll('div,tr,[role="row"]')) {
             const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
             if (t.length < 15 || t.length > 320) continue;
@@ -133,9 +150,152 @@ def list_open_positions_on_page(page: Any) -> set[tuple[str, str]]:
             out.push([tick + 'USDT', side]);
           }
           return out;
-        }"""
+        }""",
+        {"tickers": tickers},
     )
     return {(str(a).upper(), str(b).upper()) for a, b in (raw or [])}
+
+
+def read_terminal_wallet_summary(page: Any) -> dict[str, Any]:
+    """Breakout terminal üst çubuğu — cüzdan / equity."""
+    try:
+        return page.evaluate(
+            """() => {
+              const text = (document.body && document.body.innerText) || '';
+              const out = { wallet_usd: null, equity_usd: null, account_balance: null };
+              const walletMatches = text.match(/([\\d,]+\\.\\d{2})\\s*USD/g) || [];
+              if (walletMatches.length) {
+                const v = parseFloat(walletMatches[0].replace(/,/g, ''));
+                if (!isNaN(v)) out.wallet_usd = v;
+              }
+              const bal = text.match(/Account Balance[:\\s]*\\$?([\\d,]+(?:\\.\\d+)?)/i);
+              if (bal) out.account_balance = parseFloat(bal[1].replace(/,/g, ''));
+              const eq = text.match(/Current Equity[:\\s]*\\$?([\\d,]+(?:\\.\\d+)?)/i);
+              if (eq) out.equity_usd = parseFloat(eq[1].replace(/,/g, ''));
+              if (out.equity_usd == null && out.wallet_usd != null) out.equity_usd = out.wallet_usd;
+              return out;
+            }"""
+        ) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def list_open_positions_detailed(page: Any) -> list[dict[str, Any]]:
+    """
+    Pozisyonlar sekmesi — sembol, yön, giriş, mark, boyut, PnL, TP/SL durumu.
+    Panel canlı gösterimi ve DB upsert için.
+    """
+    dismiss_position_detail(page)
+    open_positions_tab(page)
+    page.wait_for_timeout(500)
+    tickers = _position_scan_tickers()
+    raw = page.evaluate(
+        """({ tickers }) => {
+          const out = [];
+          const seen = new Set();
+          const parseNum = (s) => {
+            if (s == null) return null;
+            const v = parseFloat(String(s).replace(/,/g, ''));
+            return isNaN(v) ? null : v;
+          };
+          for (const el of document.querySelectorAll('div,tr,[role="row"]')) {
+            const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (t.length < 20 || t.length > 420) continue;
+            if (!/USD|USDT/i.test(t)) continue;
+            let tick = null;
+            for (const k of tickers) {
+              if (new RegExp('\\\\b' + k + '\\\\b', 'i').test(t)) { tick = k; break; }
+            }
+            if (!tick) continue;
+            let side = null;
+            if (/\\bLong\\b|\\bUzun\\b/i.test(t)) side = 'LONG';
+            else if (/\\bShort\\b|\\bKısa\\b/i.test(t) && !/\\bLong\\b|\\bUzun\\b/i.test(t))
+              side = 'SHORT';
+            if (!side) continue;
+            const r = el.getBoundingClientRect();
+            if (r.y < 280) continue;
+            const key = tick + ':' + side;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const allFloats = (t.match(/\\d+\\.\\d{2,8}/g) || []).map(parseNum).filter(v => v != null);
+            let pnl_quote = null, pnl_pct = null;
+            const pnlMatch = t.match(/([+-]\\d+\\.\\d+)\\s*USD\\s*\\/\\s*([+-]?\\d+\\.?\\d*)\\s*%/);
+            if (pnlMatch) {
+              pnl_quote = parseNum(pnlMatch[1]);
+              pnl_pct = parseNum(pnlMatch[2]);
+            } else {
+              const pnlUsd = t.match(/([+-]\\d+\\.?\\d*)\\s*USD(?!\\s*\\d)/);
+              const pnlPct = t.match(/([+-]\\d+\\.?\\d*)\\s*%/);
+              if (pnlUsd) pnl_quote = parseNum(pnlUsd[1]);
+              if (pnlPct) pnl_pct = parseNum(pnlPct[1]);
+            }
+            let size_usd = null;
+            const sizeM = t.match(/(\\d+(?:\\.\\d+)?)\\s*USD\\s+(?:\\d|Opening|Mark|Short|Long)/i)
+              || t.match(/Size[^\\d]*(\\d+(?:\\.\\d+)?)\\s*USD/i);
+            if (sizeM) size_usd = parseNum(sizeM[1]);
+            if (!size_usd) {
+              const usdNums = (t.match(/(\\d+(?:\\.\\d+)?)\\s*USD/g) || [])
+                .map(s => parseNum(s.replace(/\\s*USD/i, '')))
+                .filter(v => v != null && v >= 1);
+              if (usdNums.length) size_usd = Math.max(...usdNums);
+            }
+            const priceCandidates = allFloats.filter(n => {
+              if (size_usd != null && Math.abs(n - size_usd) < 0.01) return false;
+              if (pnl_quote != null && Math.abs(Math.abs(n) - Math.abs(pnl_quote)) < 0.01) return false;
+              return n > 0 && n < 5000;
+            });
+            let entry = null, mark = null;
+            if (priceCandidates.length >= 2) {
+              entry = priceCandidates[0];
+              mark = priceCandidates[1];
+            } else if (priceCandidates.length === 1) {
+              entry = mark = priceCandidates[0];
+            }
+            out.push({
+              symbol: tick + 'USDT',
+              side,
+              entry,
+              mark,
+              size_usd,
+              pnl_quote,
+              pnl_pct,
+              has_tpsl: /\\d\\s*TP\\s*\\/\\s*\\d\\s*SL|TP\\s*\\/\\s*SL/i.test(t),
+            });
+          }
+          return out;
+        }""",
+        {"tickers": tickers},
+    )
+    results: list[dict[str, Any]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        sym = str(item.get("symbol") or "").upper()
+        side = str(item.get("side") or "").upper()
+        if sym and side in ("LONG", "SHORT"):
+            entry = item.get("entry")
+            mark = item.get("mark")
+            size_usd = item.get("size_usd")
+            qty = item.get("qty")
+            if (qty is None or (isinstance(qty, (int, float)) and float(qty) <= 1.0)) and entry and size_usd:
+                try:
+                    e = float(entry)
+                    if e > 0:
+                        qty = float(size_usd) / e
+                except (TypeError, ValueError, ZeroDivisionError):
+                    qty = None
+            results.append({
+                "symbol": sym,
+                "side": side,
+                "entry": entry,
+                "mark": mark,
+                "size_usd": size_usd,
+                "qty": qty,
+                "pnl_quote": item.get("pnl_quote"),
+                "pnl_pct": item.get("pnl_pct"),
+                "has_tpsl": bool(item.get("has_tpsl")),
+            })
+    return results
 
 
 def wait_position_row(

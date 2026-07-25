@@ -185,6 +185,169 @@ def _fund_panel_opened_ok(opened_at: str | None, since_iso: str | None) -> bool:
     return opened_dt >= since_dt
 
 
+def _fund_live_snapshot_path(settings) -> Path:
+    from pathlib import Path
+
+    db = getattr(settings, "db_path", None) or "data/indicator_bot.db"
+    return Path(db).parent / "fund_live_snapshot.json"
+
+
+def _read_fund_live_snapshot(settings) -> dict:
+    from indicator_bot.infrastructure.fund.live_cache import read_snapshot
+
+    try:
+        return read_snapshot(_fund_live_snapshot_path(settings))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _pos_key(symbol: str, side: str) -> tuple[str, str]:
+    return (str(symbol or "").upper(), str(side or "").upper())
+
+
+def _merge_fund_live_into_positions(
+    positions: list[dict],
+    live: dict,
+) -> list[dict]:
+    """DB fund pozisyonları + Breakout canlı snapshot birleştir."""
+    live_items = live.get("positions") or []
+    if not isinstance(live_items, list):
+        return positions
+    fund_rows = [p for p in positions if (p.get("broker") or "binance") == "fund"]
+    other_rows = [p for p in positions if (p.get("broker") or "binance") != "fund"]
+    by_key = {_pos_key(p.get("symbol", ""), p.get("side", "")): p for p in fund_rows}
+
+    for idx, it in enumerate(live_items):
+        if not isinstance(it, dict):
+            continue
+        sym = str(it.get("symbol") or "").upper()
+        side = str(it.get("side") or "").upper()
+        if not sym or side not in ("LONG", "SHORT"):
+            continue
+        key = _pos_key(sym, side)
+        mark = it.get("mark")
+        pnl_q = it.get("pnl_quote")
+        pnl_pct = it.get("pnl_pct")
+        entry = it.get("entry")
+        qty = it.get("qty")
+
+        stop_f = tp_f = None
+        if entry is not None:
+            try:
+                from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
+
+                stop_f, tp_f = fund_effective_stop_tp(float(entry), side, None, None)
+            except (TypeError, ValueError):
+                pass
+
+        if key in by_key:
+            row = by_key[key]
+            if mark is not None:
+                row["current"] = float(mark)
+            if pnl_q is not None:
+                row["pnl_quote"] = float(pnl_q)
+            if pnl_pct is not None:
+                row["pnl_pct"] = float(pnl_pct)
+            if entry is not None and (row.get("entry") is None or row.get("live_only")):
+                row["entry"] = entry
+            if qty is not None and (row.get("qty") is None or row.get("live_only")):
+                row["qty"] = qty
+            if stop_f is not None and row.get("stop") is None:
+                row["stop"] = stop_f
+            if tp_f is not None and row.get("tp") is None:
+                row["tp"] = tp_f
+            row["live_sync"] = True
+            row["has_tpsl"] = bool(it.get("has_tpsl"))
+            continue
+
+        by_key[key] = {
+            "id": -(idx + 1),
+            "symbol": sym,
+            "side": side,
+            "broker": "fund",
+            "status": "OPEN",
+            "entry": entry,
+            "current": mark,
+            "qty": qty,
+            "notional": (float(entry) * float(qty)) if entry and qty else it.get("size_usd"),
+            "pnl_quote": pnl_q,
+            "pnl_pct": pnl_pct,
+            "pnl_r": None,
+            "planned_r": 1.0,
+            "expected_pnl_quote": None,
+            "stop": stop_f,
+            "tp": tp_f,
+            "opened_at": live.get("updated_at"),
+            "limit_expires_at": None,
+            "live_only": True,
+            "live_sync": True,
+            "has_tpsl": bool(it.get("has_tpsl")),
+        }
+
+    return other_rows + list(by_key.values())
+
+
+def _merge_binance_live_into_positions(
+    positions: list[dict],
+    exchange_rows: list[dict],
+) -> list[dict]:
+    """DB binance pozisyonları + borsa canlı pozisyon birleştir."""
+    by_key = {
+        _pos_key(p.get("symbol", ""), p.get("side", "")): p
+        for p in positions
+        if (p.get("broker") or "binance") == "binance"
+    }
+    for idx, it in enumerate(exchange_rows):
+        sym = str(it.get("symbol") or "").upper()
+        side = str(it.get("side") or "").upper()
+        if not sym:
+            continue
+        key = _pos_key(sym, side)
+        mark = it.get("mark")
+        entry = it.get("entry")
+        qty = it.get("qty")
+        pnl_q = it.get("pnl_quote")
+
+        if key in by_key:
+            row = by_key[key]
+            if mark is not None:
+                row["current"] = float(mark)
+            if pnl_q is not None:
+                row["pnl_quote"] = float(pnl_q)
+            row["live_sync"] = True
+            continue
+
+        pnl_pct = None
+        if pnl_q is not None and entry and qty:
+            base = float(entry) * float(qty)
+            if base:
+                pnl_pct = round((float(pnl_q) / base) * 100.0, 4)
+
+        positions.append({
+            "id": -(1000 + idx),
+            "symbol": sym,
+            "side": side,
+            "broker": "binance",
+            "status": "OPEN",
+            "entry": entry,
+            "current": mark,
+            "qty": qty,
+            "notional": (float(entry) * float(qty)) if entry and qty else None,
+            "pnl_quote": pnl_q,
+            "pnl_pct": pnl_pct,
+            "pnl_r": None,
+            "planned_r": None,
+            "expected_pnl_quote": None,
+            "stop": None,
+            "tp": None,
+            "opened_at": None,
+            "limit_expires_at": None,
+            "live_only": True,
+            "live_sync": True,
+        })
+    return positions
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Route kayıtları
 # ─────────────────────────────────────────────────────────────────────────────
@@ -579,9 +742,34 @@ def register_routes(
                 }
             )
 
+        live_snapshot = _read_fund_live_snapshot(settings) if settings else {}
+        if live_snapshot.get("positions"):
+            positions = _merge_fund_live_into_positions(positions, live_snapshot)
+
+        # Fund OPEN DB kaydı yoksa bile canlı snapshot pozisyonları kalsın.
+        fund_live_count = len(live_snapshot.get("positions") or [])
+
+        if settings is not None:
+            try:
+                from indicator_bot.infrastructure.binance_futures.position import (
+                    list_futures_open_positions,
+                )
+
+                fx_rows = list_futures_open_positions(settings)
+                if fx_rows:
+                    positions = _merge_binance_live_into_positions(positions, fx_rows)
+            except Exception:  # noqa: BLE001
+                pass
+
         return jsonify({
             "ok": True,
             "positions": positions,
+            "fund_live": {
+                "updated_at": live_snapshot.get("updated_at"),
+                "wallet": live_snapshot.get("wallet"),
+                "open_count": live_snapshot.get("open_count") or fund_live_count,
+                "positions": live_snapshot.get("positions") or [],
+            },
             "fund_panel_since": (
                 runtime_config.get().get("fund_panel_since")
                 if runtime_config is not None else None
@@ -846,6 +1034,39 @@ def register_routes(
                     "data/breakout_shots/panel_test_error*.png kontrol et."
                 ),
             }), 200
+
+    @app.post("/api/fund/jobs/enqueue")
+    def fund_jobs_enqueue():
+        """
+        Worker/script: place_limit job kuyruğa ekle.
+        Auth: X-Fund-Worker-Token.
+        Body: { action, payload } veya doğrudan place_limit alanları.
+        """
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if fund_remote_jobs is None:
+            return jsonify({"ok": False, "error": "remote jobs yok"}), 500
+        body = request.get_json(silent=True) or {}
+        action = str(body.get("action") or "place_limit").strip()
+        payload = body.get("payload")
+        if not isinstance(payload, dict):
+            payload = {
+                k: body[k]
+                for k in (
+                    "symbol", "side", "price", "qty", "stop", "tp",
+                    "client_order_id", "timeframe", "expires_at",
+                )
+                if k in body
+            }
+        if action == "place_limit":
+            for req_key in ("symbol", "side", "price", "qty", "stop", "tp"):
+                if payload.get(req_key) is None:
+                    return jsonify({
+                        "ok": False,
+                        "error": f"place_limit için {req_key} gerekli",
+                    }), 400
+        job_id = fund_remote_jobs.enqueue(action=action, payload=payload)
+        return jsonify({"ok": True, "job_id": job_id, "action": action}), 200
 
     @app.post("/api/fund/jobs/claim")
     def fund_jobs_claim():
@@ -1215,6 +1436,56 @@ def register_routes(
             return jsonify({"ok": False, "error": "iptal başarısız (artık pending değil)"}), 409
         return jsonify({"ok": True, "job_id": job_id, "status": "cancelled"}), 200
 
+    @app.post("/api/fund/live/push")
+    def fund_live_push():
+        """
+        PC worker: Breakout canlı snapshot → önbellek + DB upsert.
+        Body: { wallet, positions, open_count, updated_at }
+        """
+        if not _fund_worker_token_ok():
+            return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 500
+
+        from datetime import datetime, timezone
+
+        from indicator_bot.infrastructure.fund.live_cache import write_snapshot
+
+        body = request.get_json(silent=True) or {}
+        now_iso = str(body.get("updated_at") or datetime.now(timezone.utc).isoformat())
+        snapshot = {
+            "ok": True,
+            "updated_at": now_iso,
+            "wallet": body.get("wallet") or {},
+            "positions": body.get("positions") or [],
+            "open_count": body.get("open_count") or len(body.get("positions") or []),
+        }
+        if settings is not None:
+            write_snapshot(snapshot, _fund_live_snapshot_path(settings))
+
+        sync_stats = {"inserted": 0, "updated": 0, "reactivated": 0}
+        items = snapshot.get("positions") or []
+        if items:
+            sync_stats = position_repo.sync_fund_opens_from_breakout(
+                items, opened_at_iso=now_iso
+            )
+
+        return jsonify({
+            "ok": True,
+            "snapshot": {
+                "open_count": snapshot.get("open_count"),
+                "updated_at": now_iso,
+            },
+            "db_sync": sync_stats,
+        }), 200
+
+    @app.get("/api/fund/live")
+    @login_required
+    def fund_live_get():
+        """Panel: son Breakout canlı snapshot."""
+        snap = _read_fund_live_snapshot(settings) if settings else {}
+        return jsonify({"ok": True, "live": snap}), 200
+
     @app.get("/api/fund/status")
     @login_required
     def fund_status():
@@ -1282,6 +1553,17 @@ def register_routes(
                 "opened_at": r.opened_at,
             })
 
+        live_snapshot = _read_fund_live_snapshot(app_settings) if app_settings else {}
+        live_positions = live_snapshot.get("positions") or []
+        wallet = live_snapshot.get("wallet") or {}
+        live_count = len(live_positions) if live_positions else 0
+        display_count = max(len(positions), live_count)
+
+        merged_positions = _merge_fund_live_into_positions(
+            [dict(p) for p in positions],
+            live_snapshot,
+        )
+
         return jsonify({
             "ok": True,
             "breakout_mode": breakout_mode,
@@ -1291,8 +1573,16 @@ def register_routes(
             "fund_risk_r": cfg.get("fund_risk_r"),
             "session": session,
             "pending_jobs": pending_jobs,
-            "open_count": len(positions),
-            "open_positions": positions,
+            "open_count": display_count,
+            "open_positions": merged_positions,
+            "live": {
+                "updated_at": live_snapshot.get("updated_at"),
+                "wallet_usd": wallet.get("wallet_usd"),
+                "equity_usd": wallet.get("equity_usd"),
+                "account_balance": wallet.get("account_balance"),
+                "positions": live_positions,
+                "open_count": live_count,
+            },
             "recent_jobs": recent_jobs,
             "recent_trades": recent_trades,
             "summary": summary,
@@ -1329,6 +1619,18 @@ def register_routes(
                 if runtime_config is not None else None
             ),
         }), 200
+
+    @app.post("/api/fund/panel/cleanup-ghost-trades")
+    @login_required
+    def fund_panel_cleanup_ghost_trades():
+        """
+        Yanlış parser / open_sync kaynaklı sahte fund kapanışlarını DB'den siler.
+        Kar raporu anında güncellenir.
+        """
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+        result = position_repo.cleanup_fund_ghost_closes()
+        return jsonify({"ok": True, **result}), 200
 
     @app.get("/api/history")
     @login_required
