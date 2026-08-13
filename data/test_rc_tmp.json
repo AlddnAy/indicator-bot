@@ -1,0 +1,27 @@
+{
+  "trading_enabled": true,
+  "allow_long": true,
+  "allow_short": false,
+  "default_risk_yuzde": 10.0,
+  "default_stop_yuzde": 1.0,
+  "default_tp_r": 2.0,
+  "futures_leverage": 5,
+  "slippage_accept_pct": 0.1,
+  "slippage_max_pct": 1.0,
+  "slippage_wait_seconds": 5,
+  "min_stop_mesafe_pct": 0.4,
+  "alerts_enabled": true,
+  "ayni_yon_ekleme": false,
+  "binance_enabled": true,
+  "fund_enabled": false,
+  "fund_risk_r": 0.5,
+  "fund_paper_balance_usdt": 10000.0,
+  "fund_symbols": [
+    "DOGEUSDT",
+    "XRPUSDT"
+  ],
+  "include_cancelled_in_pnl": false,
+  "fund_panel_since": "2026-07-20",
+  "signal_coherence_check": true,
+  "signal_coherence_mode": "repair"
+}
