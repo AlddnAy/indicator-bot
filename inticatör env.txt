@@ -1,0 +1,95 @@
+# ─────────────────────────────────────────────────────────────────────────
+# YEREL TEST .env — GÜVENLİ DRY-RUN AYARLARI
+# ─────────────────────────────────────────────────────────────────────────
+# Bu dosya botu GERÇEK PARA OLMADAN test etmek için hazırlandı.
+# ENABLE_BINANCE=false olduğu sürece hiçbir gerçek emir Binance'e gitmez;
+# StubOrderExecutor devreye girer (sadece "emir alındı" taklidi yapar).
+#
+# Canlıya geçmek istediğinde:
+#   1) ENABLE_BINANCE=true yap
+#   2) BINANCE_API_KEY / BINANCE_API_SECRET gerçek anahtarlarını gir
+#   3) İstersen Telegram bildirimlerini doldur (aşağıda)
+#   4) WEBHOOK_TOKEN üret (tünel açacaksan ZORUNLU)
+# ─────────────────────────────────────────────────────────────────────────
+
+# Sunucu portu (panel + webhook bu portta)
+PORT=5001
+
+# Webhook güvenlik token'ı — TradingView /webhook + panel Yönetim Token'ı.
+# Sunucu .env ile aynı olmalı.
+WEBHOOK_TOKEN=Mx_ARw0oKmrW-QZAjNk1F68UFHUAipDRYyWSt8Hvky8
+
+# ─── Binance (anahtar gelene kadar KAPALI) ────────────────────────────────
+# Anahtarını girip ENABLE_BINANCE=true yapınca gerçek emir gönderilir.
+ENABLE_BINANCE=true
+BINANCE_API_KEY=y3WfoZFblkGjXvtp45C69NZLB6UoqiQAYEL23NRFDSsuRj0uPV2QmboW7B6s1vlP
+BINANCE_API_SECRET=hzaJ7hA27dnUBXKzrPI8CTAD3jTOJgLmLEvbhGVWlVo8wks8F6kacAFzaGdJ87Hc
+
+# ─── İşlem modu: FUTURES (gerçek long + short, kaldıraçlı) ──────────────────
+TRADE_MODE=futures
+# Gerçek: https://fapi.binance.com  |  Testnet: https://testnet.binancefuture.com
+FUTURES_BASE_URL=https://fapi.binance.com
+FUTURES_LEVERAGE=5
+FUTURES_MARGIN_TYPE=ISOLATED
+FUTURES_POSITION_MODE=oneway
+
+# OCO stop-limit offset (% — sadece spot için)
+# OCO_STOP_LIMIT_OFFSET_PCT=0.5
+
+# ─── ngrok tüneli (Docker tek-tuş için) ────────────────────────────────────
+# Sabit domain hazır. Sadece authtoken'ı doldur (ngrok panel → Getting Started → Your Authtoken).
+NGROK_AUTHTOKEN=3BbxUzQwmSbx3O3IYQmVK8CrjMo_4KuDnSR8fwavYkkGD9AG9
+NGROK_DOMAIN=uninscribed-emerie-noncouperative.ngrok-free.dev
+
+# ─── Veritabanı ───────────────────────────────────────────────────────────
+# Sinyaller / pozisyonlar / olaylar burada saklanır. Üst dizin otomatik açılır.
+DB_PATH=./data/indicator_bot.db
+
+# Ham sinyal JSONL kaydı (opsiyonel — denetim izi)
+# SIGNAL_LOG_PATH=./signals.jsonl
+
+# ─── Telegram + AI yorum (TEST: KAPALI) ───────────────────────────────────
+# Yerel testte Telegram'a mesaj GÖNDERİLMESİN diye yorum kapalı.
+# Telegram denemek istersen: POST_SIGNAL_COMMENTARY=true + token/chat_id doldur.
+POST_SIGNAL_COMMENTARY=false
+TELEGRAM_BOT_TOKEN=8711599856:AAGJ0hkEW4igarY2WHHqPrh_82DuOLy-iQ4
+# "indicator" grubu (supergroup). Kişisel id (8463743893) yerine grup id → bildirimler gruba.
+TELEGRAM_CHAT_ID=-1004345983902
+
+# LLM (opsiyonel — yoksa şablon metin kullanılır)
+# ANTHROPIC_API_KEY=
+# OPENAI_API_KEY=
+COMMENTARY_LLM=auto
+
+# ─── Arka plan döngüleri (TEST: KAPALI) ───────────────────────────────────
+# Telegram/Binance kapalıyken bu döngüler zaten başlamaz; yine de net olsun.
+POSITION_SUMMARY_INTERVAL_SECONDS=0
+TELEGRAM_POLL_COMMANDS=false
+SECRET_KEY=a819bf36833eef777d348f4b7bba7d6509844d22120d276456207da543ca2d32
+
+# ---------------------------------------------------------------------------
+# Breakout — bu PC sadece Playwright worker (Fund).
+# Ana bot sunucuda: Binance + BREAKOUT_MODE=remote (kuyruk).
+# ---------------------------------------------------------------------------
+BREAKOUT_MODE=remote
+BREAKOUT_WALLET_ID=WH56-GH39-NCB8-HF3U
+
+BREAKOUT_PLAYWRIGHT_HEADLESS=false
+# Canlı sync: false = gercek Chrome penceresi (CF gecer). true = arka plan (CF riski).
+BREAKOUT_WATCH_HEADLESS=false
+
+# Sunucu bot — worker buradan iş çeker (ngrok değil: urllib ngrok'ta timeout oluyor)
+FUND_WORKER_SERVER=http://164.92.163.222:5001
+FUND_WORKER_TOKEN=HnKbNfFhQjhWp0LZreFj8OaXydy98MmM
+
+# ---------------------------------------------------------------------------
+# Breakout giriş — IMAP tam otomatik oturum
+# Gmail: 2FA açık → Google Hesap → Güvenlik → Uygulama şifreleri
+# ---------------------------------------------------------------------------
+BREAKOUT_EMAIL=aldnn.ay@gmail.com
+BREAKOUT_IMAP_HOST=imap.gmail.com
+BREAKOUT_IMAP_PORT=993
+# Boş bırakılırsa BREAKOUT_EMAIL kullanılır
+BREAKOUT_IMAP_USER=
+# Gmail UYGULAMA ŞİFRESİ (normal Gmail şifresi değil!)
+BREAKOUT_IMAP_PASSWORD=kkfrkehqlzwiitkk
