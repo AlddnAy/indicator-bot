@@ -1,8 +1,17 @@
 # Changelog — Fund / Breakout Geliştirmeleri
 
-Son dönemde yapılan önemli değişiklikler (2026-07).
+## 2026-08 — İstatistikler, geçmiş, sync
 
-## Panel & DB
+- **Doğrulanmış Fund istatistik kaynağı:** `data/fund_breakout_trades.json` (Tem baseline + Ağu Breakout SS)
+- **`breakout_canonical.py`** + `/api/fund/breakout-stats` + `/api/stats/periods`
+- **Panel:** ayrı **İstatistikler** sekmesi — Fund + Binance yan yana, broker bağımsız; 1/3/7/15/30 gün
+- **Geçmiş:** açılış saati, R, TP/SL sonucu sütunları
+- **Import:** `import_fund_breakout_canonical.py` JSON kaynak; `--replace` / `--merge`
+- **Sync / PnL:** live qty sanitize, saçma PnL reddi, duplicate SL Telegram önleme
+- **Fund proximity alert** (stop zone / stagnant) kapatıldı — yalnızca Binance
+- Tracker remote/live modda Fund pozisyonunu fiyatla kapatmaz (worker mark-closed)
+
+## Panel & DB (2026-07)
 
 - **Fund coin havuzu genişletildi:** NEAR, HBAR, FIL, CRV, ADA (+ mevcut coinler)
 - **Breakout tarzı fund geçmişi** panel UI'da (open/close, ref, pnl%)
@@ -24,7 +33,7 @@ Son dönemde yapılan önemli değişiklikler (2026-07).
 - **`fill_order_form_tpsl()`** — emir formunda TP/SL checkbox + Take profit / Stop loss
 - **`Short (sell) TICKER` / `Long (buy) TICKER`** submit butonları
 - Dashboard → **Open Terminal** yedek yolu
-- **`BREAKOUT_WALLET_ID`** düzeltmesi (Turbo Eval 1: `W8SF-SV3T-R2K7-6A77`)
+- **`BREAKOUT_WALLET_ID`** düzeltmesi (Dashboard Wallet ID)
 - Watchlist taraması **`_open_terminal_for_scan`** — emir formu beklemez, Positions UI yeterli
 
 ## IMAP otomatik login

@@ -95,9 +95,7 @@ PC'de önerilen: `BREAKOUT_PLAYWRIGHT_HEADLESS=false` (Cloudflare geçişi kolay
 
 Trade URL: `https://trade.breakoutprop.com/trade/{WALLET_ID}/{pair}`
 
-Örnek wallet: `W8SF-SV3T-R2K7-6A77` (Turbo Eval 1)
-
-Dashboard → Terminal Details → Wallet ID kopyala → `.env`
+Dashboard → Terminal Details → Wallet ID kopyala → `.env` içindeki `BREAKOUT_WALLET_ID`
 
 ## Screenshot debug
 

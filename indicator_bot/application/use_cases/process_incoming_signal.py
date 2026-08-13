@@ -295,6 +295,51 @@ class ProcessIncomingSignalUseCase:
             return {"ok": False, "blocked": True, "reason": gate,
                     "signal": _signal_to_public_dict(signal)}, 200
 
+        mesdicator_block = self._mesdicator_gate(raw_json, signal)
+        if mesdicator_block is not None:
+            self._save_received_safe(
+                received_at=received_at,
+                signal=signal,
+                raw_payload=raw_json if isinstance(raw_json, dict) else None,
+                accepted=False,
+                rejection_reason=mesdicator_block,
+                mode=None,
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": mesdicator_block,
+                "signal": _signal_to_public_dict(signal),
+            }, 200
+
+        if self._is_stats_only_signal(raw_json, signal):
+            signal_id = self._save_received_safe(
+                received_at=received_at,
+                signal=signal,
+                raw_payload=raw_json if isinstance(raw_json, dict) else None,
+                accepted=True,
+                rejection_reason=None,
+                mode="stats_only",
+                broker=BROKER_BINANCE,
+            )
+            body = {
+                "ok": True,
+                "mode": "stats_only",
+                "message": "Sinyal kaydedildi — emir açılmadı (istatistik izleme).",
+                "signal": _signal_to_public_dict(signal),
+                "received_at": received_at,
+                "execution": {
+                    "state": "stats_only",
+                    "order_sent": False,
+                    "summary_tr": "Stats-only: webhook kaydı; gerçek/paper kapanış izleme sonraki adım.",
+                },
+            }
+            if signal_id is not None:
+                body["signal_id"] = signal_id
+            if coherence_repair:
+                body["coherence_repair"] = coherence_repair
+            return body, 200
+
         # 2) Audit (logger + opsiyonel JSONL) — eski davranış.
         self.audit.record_received(
             received_at_iso=received_at,
@@ -500,14 +545,52 @@ class ProcessIncomingSignalUseCase:
 
         cfg = self.runtime_config.get()
         merged = dict(raw_json)
-        # Stop yoksa panel stop'unu ekle (varsa indikatörünki kalsın).
-        if not has_stop:
+        has_mesdicator = any(
+            k in raw_json and raw_json.get(k) not in (None, "")
+            for k in ("entry", "stop_loss", "take_profit")
+        )
+        # Stop yoksa panel stop'unu ekle — Mesdicator entry gönderiyorsa stop_loss beklenir.
+        if not has_stop and not has_mesdicator:
             merged.setdefault("stop_yuzde", cfg["default_stop_yuzde"])
-        # risk_yuzde ve tp_r HER ZAMAN panel'den gelsin (eksikse) — stop olsa bile.
-        # Böylece alarm mesajından risk_yuzde silindiğinde panel %'si geçerli olur.
+        # risk_yuzde: alarmda yoksa her zaman panel (Mesdicator dahil). tp_r: sadece klasik mod.
         merged.setdefault("risk_yuzde", cfg["default_risk_yuzde"])
-        merged.setdefault("tp_r", cfg["default_tp_r"])
+        if not has_mesdicator:
+            merged.setdefault("tp_r", cfg["default_tp_r"])
         return merged
+
+    def _is_stats_only_signal(self, raw_json: Any, signal: Signal) -> bool:
+        """Pine kaynağı olmadan yeni coin denemesi: emir açmadan sinyal kaydı."""
+        if isinstance(raw_json, dict):
+            flag = raw_json.get("stats_only")
+            if flag is True or str(flag).strip().lower() in ("1", "true", "yes"):
+                return True
+        if self.runtime_config is None:
+            return False
+        from indicator_bot.infrastructure.fund.symbol_allowlist import normalize_fund_symbol
+
+        watch = self.runtime_config.get().get("stats_watch_symbols") or []
+        if not watch:
+            return False
+        sym = normalize_fund_symbol(signal.symbol_binance or signal.symbol_tv or "")
+        allowed = {normalize_fund_symbol(s) for s in watch}
+        return sym in allowed
+
+    def _mesdicator_gate(self, raw_json: Any, signal: Signal) -> str | None:
+        """
+        Mesdicator entry bölgesi gönderildiyse mutlak stop_loss zorunlu.
+
+        Panel stop_yuzde bu modda enjekte edilmez; eksik stop emir gönderilmesini engeller.
+        """
+        if not isinstance(raw_json, dict):
+            return None
+        if raw_json.get("entry") in (None, ""):
+            return None
+        if signal.stop_loss is not None:
+            return None
+        return (
+            "Mesdicator entry gönderildi ama stop_loss (Invalidation) yok — "
+            "panel stop_yuzde kullanılmaz; webhook şablonunu kontrol edin."
+        )
 
     def _runtime_gate(self, signal: Signal) -> str | None:
         """

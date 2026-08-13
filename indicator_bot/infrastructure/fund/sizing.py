@@ -6,10 +6,10 @@ Panel fund_risk_r = bakiyenin yüzde riski (sinyaldeki risk_yuzde YOK SAYILIR):
     0.7 → %0.7
     0.5 → %0.5
 
-Her Fund işlemi her zaman 1R:
+Her Fund işlemi:
     risk_quote = balance × (fund_risk_r / 100)
     qty        = risk_quote / |entry − stop|
-    TP         = entry ± 1×|entry − stop|  (sinyal tp_r / take_profit yok sayılır)
+    TP         = webhook take_profit varsa onu; yoksa 1R
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 from indicator_bot.domain.signal import Signal
 from indicator_bot.infrastructure.binance.risk_sizing import (
     resolve_stop_price,
-    take_profit_price,
+    resolve_take_profit_price,
     validate_stop_vs_entry,
 )
 
@@ -69,10 +69,10 @@ def size_fund_position(
     default_risk_yuzde: float = 1.0,  # geri uyumluluk; Fund'da kullanılmaz
 ) -> tuple[float | None, float | None, float | None, float | None, str | None]:
     """
-    Limit giriş için miktar + stop + TP (her zaman 1R).
+    Limit giriş için miktar + stop + TP.
 
     risk_$ = balance × fund_risk_r%  (1.0→%1, 0.5→%0.5).
-    Sinyal risk_yuzde / tp_r / take_profit yok sayılır.
+    Stop: webhook stop_loss; TP: webhook take_profit veya 1R fallback.
 
     Returns:
         (qty, entry, stop, tp, error)
@@ -91,8 +91,12 @@ def size_fund_position(
     if err:
         return None, entry, stop, None, err
 
-    # Her zaman 1R TP (panel R yüzdesi sadece risk_$ büyüklüğü).
-    tp = take_profit_price(entry, stop, side, 1.0)
+    # TP: indikatör take_profit verdiyse onu kullan; yoksa 1R.
+    tp = resolve_take_profit_price(entry, stop, side, signal)
+    if tp is None:
+        from indicator_bot.infrastructure.binance.risk_sizing import take_profit_price
+
+        tp = take_profit_price(entry, stop, side, 1.0)
 
     risk_pct = float(fund_risk_r)
     if balance_usdt <= 0 or risk_pct <= 0:

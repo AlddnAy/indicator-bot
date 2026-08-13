@@ -12,12 +12,85 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
+_WATCH_PW: Any | None = None
+_WATCH_CTX: Any | None = None
+_WATCH_HEADLESS: bool | None = None
+
+
+def _watch_profile_dir(settings: Any) -> Path:
+    return _data_dir(settings) / "breakout_watch_profile"
+
+
+def _close_watch_session() -> None:
+    """Kalıcı sync tarayıcısını kapat (CF hatası veya mod değişince)."""
+    global _WATCH_PW, _WATCH_CTX, _WATCH_HEADLESS
+    if _WATCH_CTX is not None:
+        try:
+            _WATCH_CTX.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if _WATCH_PW is not None:
+        try:
+            _WATCH_PW.stop()
+        except Exception:  # noqa: BLE001
+            pass
+    _WATCH_PW = None
+    _WATCH_CTX = None
+    _WATCH_HEADLESS = None
+
+
+@contextmanager
+def _ephemeral_playwright():
+    """
+    Tek seferlik browser oturumu.
+    Kalıcı watch (sync_playwright().start()) açıksa kapat — aksi halde
+    emir/watchlist işlemleri asyncio döngüsü içinde Sync API hatası verir.
+    """
+    _close_watch_session()
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        yield p
+
+
+def _get_watch_page(
+    settings: Any,
+    paths: dict[str, Path],
+    *,
+    headless: bool,
+    force_new: bool = False,
+) -> tuple[Any, Any]:
+    """Tek kalıcı Chrome oturumu — her sync'te yeniden açmaz."""
+    global _WATCH_PW, _WATCH_CTX, _WATCH_HEADLESS
+
+    if force_new or _WATCH_CTX is None or _WATCH_HEADLESS != headless:
+        _close_watch_session()
+        from playwright.sync_api import sync_playwright
+
+        from indicator_bot.infrastructure.fund.playwright_terminal import (
+            launch_persistent_watch_context,
+        )
+
+        _WATCH_PW = sync_playwright().start()
+        _WATCH_CTX, page = launch_persistent_watch_context(
+            _WATCH_PW,
+            _watch_profile_dir(settings),
+            headless=headless,
+            storage_path=paths["storage"],
+            settings=settings,
+        )
+        _WATCH_HEADLESS = headless
+        return _WATCH_CTX, page
+
+    page = _WATCH_CTX.pages[0] if _WATCH_CTX.pages else _WATCH_CTX.new_page()
+    return _WATCH_CTX, page
 
 
 def _data_dir(settings: Any) -> Path:
@@ -50,16 +123,10 @@ def _headless(settings: Any) -> bool:
 
 def _watch_headless(settings: Any) -> bool:
     """
-    Canlı sync + watchlist — varsayılan arka plan (pencere yok).
-    Emir basma ayrı: BREAKOUT_PLAYWRIGHT_HEADLESS.
+    Canlı sync — varsayılan headed (gerçek Chrome, CF geçer).
+    BREAKOUT_WATCH_HEADLESS=true ile arka plan.
     """
-    env = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "true").strip().lower()
-    return env not in ("0", "false", "no")
-
-
-def _watch_headed_fallback_enabled() -> bool:
-    """Headless Cloudflare'de takılırsa görünür tarayıcı dene (varsayılan kapalı)."""
-    env = (os.environ.get("BREAKOUT_WATCH_HEADED_FALLBACK") or "false").strip().lower()
+    env = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "false").strip().lower()
     return env in ("1", "true", "yes")
 
 
@@ -111,6 +178,176 @@ def _open_trade_page(page: Any, context: Any, settings: Any, symbol: str, shots:
     return trade
 
 
+def try_refresh_storage_from_watch(settings: Any) -> bool:
+    """
+    Kalıcı watch Chrome terminal/dashboard'daysa storage dosyasını güncelle.
+    Kullanıcı zaten giriş yaptıysa IMAP reauth atlanır.
+    """
+    if _WATCH_CTX is None:
+        return False
+    from indicator_bot.infrastructure.fund.playwright_terminal import (
+        default_paths,
+        page_looks_like_dashboard,
+        page_looks_like_sign_in,
+        page_looks_like_terminal,
+        save_storage,
+    )
+
+    try:
+        pages = list(_WATCH_CTX.pages) if _WATCH_CTX.pages else []
+        if not pages:
+            return False
+        valid = False
+        for p in pages:
+            try:
+                if p.is_closed():
+                    continue
+                if page_looks_like_sign_in(p):
+                    continue
+                url = (p.url or "").lower()
+                if "sign-in" in url or "/login" in url:
+                    continue
+                if page_looks_like_terminal(p) or page_looks_like_dashboard(p):
+                    valid = True
+                    break
+                if "/trade/" in url or "/terminal" in url:
+                    valid = True
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if not valid:
+            return False
+        paths = default_paths(_data_dir(settings))
+        save_storage(_WATCH_CTX, paths["storage"])
+        logger.info("Watch oturumu storage'a yazıldı: %s", paths["storage"])
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("watch storage sync: %s", exc)
+        return False
+
+
+def try_validate_session_via_watch_profile(settings: Any) -> bool:
+    """
+    Kalıcı Chrome profilini aç (veya mevcut watch'ı kullan) — trade URL yükleniyorsa oturum OK.
+    storage_state.json eski olsa bile profil cookie'leri geçerli olabilir.
+    """
+    global _WATCH_PW, _WATCH_CTX, _WATCH_HEADLESS
+
+    from indicator_bot.infrastructure.fund.playwright_terminal import (
+        _normalize_wallet_id,
+        default_paths,
+        launch_persistent_watch_context,
+        page_looks_like_sign_in,
+        save_storage,
+        trade_url_for,
+        wait_through_cloudflare,
+    )
+
+    wallet = (os.environ.get("BREAKOUT_WALLET_ID") or "").strip()
+    if not wallet:
+        wallet = (getattr(settings, "breakout_wallet_id", None) or "").strip()
+    if not wallet:
+        return False
+
+    paths = default_paths(_data_dir(settings))
+    headless = _watch_headless(settings)
+
+    try:
+        with _LOCK:
+            if _WATCH_CTX is None:
+                from playwright.sync_api import sync_playwright
+
+                _WATCH_PW = sync_playwright().start()
+                _WATCH_CTX, page = launch_persistent_watch_context(
+                    _WATCH_PW,
+                    _watch_profile_dir(settings),
+                    headless=headless,
+                    storage_path=paths["storage"],
+                    settings=settings,
+                )
+                _WATCH_HEADLESS = headless
+            else:
+                page = _WATCH_CTX.pages[0] if _WATCH_CTX.pages else _WATCH_CTX.new_page()
+
+            if try_refresh_storage_from_watch(settings):
+                return True
+
+            url = trade_url_for(_normalize_wallet_id(wallet), "DOGEUSDT")
+            logger.info("Watch profil oturum testi: %s", url)
+            page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+            page.wait_for_timeout(2000)
+
+            cur = (page.url or "").lower()
+            if "sign-in" in cur or page_looks_like_sign_in(page):
+                logger.info("Watch profil oturumu düşmüş — sign-in redirect")
+                return False
+
+            wait_through_cloudflare(page, timeout_ms=30_000)
+
+            cur = (page.url or "").lower()
+            if "sign-in" in cur or page_looks_like_sign_in(page):
+                return False
+            if "trade.breakoutprop.com" in cur and "/trade/" in cur:
+                save_storage(_WATCH_CTX, paths["storage"])
+                logger.info("Watch profil oturumu geçerli — storage güncellendi")
+                return True
+            return try_refresh_storage_from_watch(settings)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("watch profile validate: %s", exc)
+        return False
+
+
+def ensure_watch_context_for_login(
+    settings: Any,
+    *,
+    headless: bool = False,
+) -> tuple[Any, Any]:
+    """IMAP reauth için kalıcı Chrome profili (watch) — kapatma."""
+    global _WATCH_PW, _WATCH_CTX, _WATCH_HEADLESS
+
+    from indicator_bot.infrastructure.fund.playwright_terminal import (
+        default_paths,
+        launch_persistent_watch_context,
+    )
+
+    paths = default_paths(_data_dir(settings))
+    with _LOCK:
+        if _WATCH_CTX is None or _WATCH_HEADLESS != headless:
+            _close_watch_session()
+            from playwright.sync_api import sync_playwright
+
+            _WATCH_PW = sync_playwright().start()
+            _WATCH_CTX, page = launch_persistent_watch_context(
+                _WATCH_PW,
+                _watch_profile_dir(settings),
+                headless=headless,
+                storage_path=paths["storage"],
+                settings=settings,
+            )
+            _WATCH_HEADLESS = headless
+        else:
+            page = _WATCH_CTX.pages[0] if _WATCH_CTX.pages else _WATCH_CTX.new_page()
+        return _WATCH_CTX, page
+
+
+def watch_context_on_sign_in() -> bool:
+    """Watch tarayıcısı sign-in sayfasında mı (IMAP girişi için hazır)."""
+    if _WATCH_CTX is None:
+        return False
+    from indicator_bot.infrastructure.fund.playwright_terminal import page_looks_like_sign_in
+
+    for p in list(_WATCH_CTX.pages):
+        try:
+            if p.is_closed():
+                continue
+            url = (p.url or "").lower()
+            if "sign-in" in url or page_looks_like_sign_in(p):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def _open_terminal_for_scan(
     page: Any, context: Any, settings: Any, symbol: str, shots: Path
 ):
@@ -136,8 +373,8 @@ def _open_terminal_for_scan(
         logger.info("Playwright scan URL: %s", url)
         page.goto(url, wait_until="domcontentloaded")
         page.wait_for_timeout(2000)
-        wait_through_cloudflare(page, timeout_ms=90_000)
-        wait_for_terminal_positions_ui(page, timeout_ms=60_000)
+        wait_through_cloudflare(page, timeout_ms=120_000)
+        wait_for_terminal_positions_ui(page, timeout_ms=45_000)
         return page
 
     if wallet:
@@ -187,8 +424,6 @@ def run_panel_connectivity_test(
     Aynı browser oturumunda place+cancel — Cloudflare/UI açılışını bir kez yapar.
     Fiyat bilerek düşük (LONG @0.01) tutulur; dolmasın.
     """
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         ensure_dirs,
@@ -214,7 +449,7 @@ def run_panel_connectivity_test(
     cancelled = 0
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),
@@ -281,8 +516,6 @@ def place_market_via_playwright(
     Terminal UI üzerinden MARKET emir.
     Returns: sentetik order id (>0).
     """
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
@@ -307,7 +540,7 @@ def place_market_via_playwright(
     oid = _next_live_order_id()
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),
@@ -370,15 +603,18 @@ def place_limit_via_playwright(
     wait_for_fill=False → sadece limit bas, hemen dön (fill/TP-SL ayrı izlenir).
     Returns: sentetik order id (>0).
     """
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
         ensure_dirs,
+        assert_limit_form_ready,
+        cap_qty_by_available_margin,
+        fill_complete_limit_form,
         fill_limit_price_qty,
         fill_order_form_tpsl,
+        form_validation_error,
         launch_browser,
+        read_available_to_trade_usd,
         save_storage,
         select_symbol,
         set_order_type_limit,
@@ -386,6 +622,7 @@ def place_limit_via_playwright(
         shot,
         storage_exists,
         submit_order,
+        verify_open_limit_order,
         wait_for_terminal_trade_ui,
     )
     from indicator_bot.infrastructure.fund.tpsl_ui import (
@@ -408,7 +645,7 @@ def place_limit_via_playwright(
     need_protect = wait_for_fill and (stop is not None or tp is not None)
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),
@@ -425,14 +662,61 @@ def place_limit_via_playwright(
                 dismiss_blocking_overlays(trade)
                 set_side(trade, side)
                 set_order_type_limit(trade)
-                fill_limit_price_qty(trade, price=price_s, qty=qty_s)
-                if stop is not None or tp is not None:
-                    fill_order_form_tpsl(trade, stop=stop, tp=tp)
+
+                avail = read_available_to_trade_usd(trade)
+                qty_f = float(qty)
+                qty_adj, margin_err = cap_qty_by_available_margin(
+                    qty_f, float(price), avail, leverage=2.0
+                )
+                if margin_err and qty_adj <= 0:
+                    raise RuntimeError(
+                        f"{margin_err} — {symbol} limit basılamadı (kullanılabilir≈{avail})"
+                    )
+                if qty_adj + 1e-9 < qty_f:
+                    if qty_adj < qty_f * 0.85:
+                        raise RuntimeError(
+                            f"Yetersiz marj — {symbol} için hedef miktar {qty_s} sığmıyor "
+                            f"(kullanılabilir≈{avail:.2f} USD, 2x ile max notional≈{avail * 2 * 0.95:.0f}). "
+                            "Açık pozisyonları kapat veya marj boşalt."
+                        )
+                    qty_f = qty_adj
+                    qty_s = _fmt_num(qty_f)
+                    logger.warning(
+                        "Fund qty marj nedeniyle kırpıldı → %s (%s)",
+                        qty_s,
+                        symbol,
+                    )
+
+                fill_complete_limit_form(
+                    trade,
+                    price=price_s,
+                    qty=qty_s,
+                    side=side,
+                    stop=stop,
+                    tp=tp,
+                )
                 shot(trade, paths["shots"], "live_filled")
                 dismiss_blocking_overlays(trade)
                 dismiss_position_detail(trade)
                 submit_order(trade, side)
                 shot(trade, paths["shots"], "live_submitted")
+
+                if not need_protect:
+                    err = form_validation_error(trade)
+                    if err:
+                        raise RuntimeError(f"LIMIT gönderilemedi — form hatası: {err}")
+                    if not verify_open_limit_order(
+                        trade,
+                        symbol=symbol,
+                        side=side,
+                        price=float(price),
+                        qty=qty_f,
+                    ):
+                        save_storage(context, paths["storage"])
+                        raise RuntimeError(
+                            f"LIMIT Open orders'da görünmedi ({symbol} {side} "
+                            f"@{price_s} qty={qty_s}). Breakout max boyut / form kontrol et."
+                        )
 
                 tpsl_out: dict[str, Any] | None = None
                 if need_protect:
@@ -508,8 +792,6 @@ def place_limit_via_playwright(
 
 def cancel_limits_via_playwright(settings: Any, *, symbol: str | None = None) -> int:
     """Açık limit emirlerini UI'dan iptal et. Returns: iptal sayısı (tahmini)."""
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         cancel_open_orders,
         default_paths,
@@ -527,7 +809,7 @@ def cancel_limits_via_playwright(settings: Any, *, symbol: str | None = None) ->
         raise RuntimeError("Breakout storage yok — iptal edilemedi")
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),
@@ -559,8 +841,6 @@ def close_position_via_playwright(
     Breakout UI: ters yön + miktar — mümkünse Market.
     Basit yol: ters side LIMIT çok agresif fiyat yerine emir formu Market.
     """
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         ensure_dirs,
@@ -584,7 +864,7 @@ def close_position_via_playwright(
     close_side = "SHORT" if side_u in ("LONG", "BUY", "AL") else "LONG"
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),
@@ -627,8 +907,6 @@ def try_protect_watch_items(
     if not items:
         return []
 
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
@@ -656,7 +934,7 @@ def try_protect_watch_items(
     first_sym = str(results[0].get("symbol") or "DOGEUSDT")
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_watch_headless(settings),
@@ -744,8 +1022,6 @@ def check_fund_open_on_breakout(
     if not checks:
         return []
 
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
@@ -769,7 +1045,7 @@ def check_fund_open_on_breakout(
     first_sym = str(results[0].get("symbol") or "DOGEUSDT")
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_watch_headless(settings),
@@ -798,27 +1074,33 @@ def check_fund_open_on_breakout(
 def scan_breakout_live_snapshot(settings: Any) -> dict[str, Any]:
     """
     Breakout Terminal canlı özet: cüzdan + açık pozisyon detayları.
-    Worker → sunucu panel senkronu için.
-    Headless Cloudflare'de takılırsa BREAKOUT_WATCH_HEADED_FALLBACK=1 ise bir kez headed dener.
+    Kalıcı Chrome oturumu kullanır. Headless CF'de takılırsa headed dener.
     """
-    from datetime import datetime, timezone
+    modes: list[bool] = []
+    if _watch_headless(settings):
+        modes.append(True)
+    modes.append(False)
 
     last_err: Exception | None = None
-    headless_modes = [_watch_headless(settings)]
-    if headless_modes[0] and _watch_headed_fallback_enabled():
-        headless_modes.append(False)
-    for headless in headless_modes:
+    for idx, headless in enumerate(modes):
         try:
-            snap = _scan_breakout_live_snapshot_once(settings, headless=headless)
+            snap = _scan_breakout_live_snapshot_once(
+                settings,
+                headless=headless,
+                force_new=idx > 0,
+            )
             if not headless and _watch_headless(settings):
-                logger.info("Canlı sync headed modda başarılı (headless Cloudflare)")
+                logger.info("Canlı sync headed modda başarılı")
             return snap
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             low = str(exc).lower()
-            if headless and any(k in low for k in ("cloudflare", "bot koruması")):
+            is_cf = any(k in low for k in ("cloudflare", "bot koruması"))
+            if is_cf:
+                _close_watch_session()
+            if headless and idx + 1 < len(modes):
                 logger.warning(
-                    "Headless canlı sync Cloudflare — headed ile tekrar denenecek"
+                    "Headless Cloudflare — gerçek Chrome (headed) ile tekrar denenecek"
                 )
                 continue
             raise
@@ -831,16 +1113,14 @@ def _scan_breakout_live_snapshot_once(
     settings: Any,
     *,
     headless: bool,
+    force_new: bool = False,
 ) -> dict[str, Any]:
     from datetime import datetime, timezone
-
-    from playwright.sync_api import sync_playwright
 
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
         ensure_dirs,
-        launch_browser,
         save_storage,
         storage_exists,
     )
@@ -857,31 +1137,24 @@ def _scan_breakout_live_snapshot_once(
         raise RuntimeError("Breakout storage yok")
 
     with _LOCK:
-        with sync_playwright() as p:
-            browser, context, page = launch_browser(
-                p,
-                headless=headless,
-                storage_path=paths["storage"],
-                settings=settings,
-            )
-            try:
-                trade = _open_terminal_for_scan(
-                    page, context, settings, "DOGEUSDT", paths["shots"]
-                )
-                dismiss_blocking_overlays(trade)
-                dismiss_position_detail(trade)
-                wallet = read_terminal_wallet_summary(trade)
-                positions = list_open_positions_detailed(trade)
-                save_storage(context, paths["storage"])
-                return {
-                    "ok": True,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "wallet": wallet,
-                    "positions": positions,
-                    "open_count": len(positions),
-                }
-            finally:
-                browser.close()
+        context, page = _get_watch_page(
+            settings, paths, headless=headless, force_new=force_new
+        )
+        trade = _open_terminal_for_scan(
+            page, context, settings, "DOGEUSDT", paths["shots"]
+        )
+        dismiss_blocking_overlays(trade)
+        dismiss_position_detail(trade)
+        wallet = read_terminal_wallet_summary(trade)
+        positions = list_open_positions_detailed(trade)
+        save_storage(context, paths["storage"])
+        return {
+            "ok": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "wallet": wallet,
+            "positions": positions,
+            "open_count": len(positions),
+        }
 
 
 def set_position_tpsl_via_playwright(
@@ -893,8 +1166,6 @@ def set_position_tpsl_via_playwright(
     side: str | None = None,
 ) -> dict[str, Any]:
     """Açık pozisyon: Ekle → Kar al (TP) / Zarar kes (SL) → Onayla."""
-    from playwright.sync_api import sync_playwright
-
     from indicator_bot.infrastructure.fund.playwright_terminal import (
         default_paths,
         dismiss_blocking_overlays,
@@ -924,7 +1195,7 @@ def set_position_tpsl_via_playwright(
     needle = symbol_needle(symbol)
 
     with _LOCK:
-        with sync_playwright() as p:
+        with _ephemeral_playwright() as p:
             browser, context, page = launch_browser(
                 p,
                 headless=_headless(settings),

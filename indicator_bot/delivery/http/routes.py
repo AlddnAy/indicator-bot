@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -159,11 +160,11 @@ def _token_ok(expected: str | None, given: str) -> bool:
     return hmac.compare_digest(str(expected), str(given))
 
 
-def _fund_panel_since_iso(runtime_config) -> str | None:
-    """runtime_config.fund_panel_since (YYYY-MM-DD) → UTC gün başlangıcı ISO."""
+def _panel_since_iso(runtime_config, key: str) -> str | None:
+    """runtime_config panel_since alanı (YYYY-MM-DD) → UTC gün başlangıcı ISO."""
     if runtime_config is None:
         return None
-    raw = str(runtime_config.get().get("fund_panel_since") or "").strip()
+    raw = str(runtime_config.get().get(key) or "").strip()
     if not raw:
         return None
     try:
@@ -171,6 +172,14 @@ def _fund_panel_since_iso(runtime_config) -> str | None:
     except ValueError:
         return None
     return f"{day.isoformat()}T00:00:00+00:00"
+
+
+def _fund_panel_since_iso(runtime_config) -> str | None:
+    return _panel_since_iso(runtime_config, "fund_panel_since")
+
+
+def _binance_panel_since_iso(runtime_config) -> str | None:
+    return _panel_since_iso(runtime_config, "binance_panel_since")
 
 
 def _fund_panel_opened_ok(opened_at: str | None, since_iso: str | None) -> bool:
@@ -208,6 +217,8 @@ def _pos_key(symbol: str, side: str) -> tuple[str, str]:
 def _merge_fund_live_into_positions(
     positions: list[dict],
     live: dict,
+    *,
+    fallback_pct: float = 1.2,
 ) -> list[dict]:
     """DB fund pozisyonları + Breakout canlı snapshot birleştir."""
     live_items = live.get("positions") or []
@@ -236,7 +247,9 @@ def _merge_fund_live_into_positions(
             try:
                 from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
 
-                stop_f, tp_f = fund_effective_stop_tp(float(entry), side, None, None)
+                stop_f, tp_f = fund_effective_stop_tp(
+                    float(entry), side, None, None, pct=fallback_pct
+                )
             except (TypeError, ValueError):
                 pass
 
@@ -252,10 +265,16 @@ def _merge_fund_live_into_positions(
                 row["entry"] = entry
             if qty is not None and (row.get("qty") is None or row.get("live_only")):
                 row["qty"] = qty
+            had_stop = row.get("stop") is not None
+            had_tp = row.get("tp") is not None
             if stop_f is not None and row.get("stop") is None:
                 row["stop"] = stop_f
+                row["stop_tp_source"] = "estimated"
             if tp_f is not None and row.get("tp") is None:
                 row["tp"] = tp_f
+                row["stop_tp_source"] = "estimated"
+            if had_stop or had_tp:
+                row["stop_tp_source"] = "webhook"
             row["live_sync"] = True
             row["has_tpsl"] = bool(it.get("has_tpsl"))
             continue
@@ -277,6 +296,7 @@ def _merge_fund_live_into_positions(
             "expected_pnl_quote": None,
             "stop": stop_f,
             "tp": tp_f,
+            "stop_tp_source": "estimated" if stop_f is not None else None,
             "opened_at": live.get("updated_at"),
             "limit_expires_at": None,
             "live_only": True,
@@ -546,6 +566,10 @@ def register_routes(
                 or getattr(app_settings, "webhook_token", None)
             ),
             "fund_remote_pending": 0,
+            # ngrok istek inspector — docker-compose'ta 4040 (4001 değil).
+            "ngrok_inspector_url": os.environ.get(
+                "NGROK_INSPECTOR_URL", "http://localhost:4040"
+            ),
         }
         if fund_remote_jobs is not None:
             try:
@@ -586,10 +610,17 @@ def register_routes(
                 "state": "unknown",
                 "note": "session status okunamadı",
             }
+        try:
+            from indicator_bot.infrastructure.fund.symbol_allowlist import FUND_SYMBOL_POOL
+
+            connection["fund_symbol_pool"] = list(FUND_SYMBOL_POOL)
+        except Exception:  # noqa: BLE001
+            connection["fund_symbol_pool"] = []
         return jsonify({
             "ok": True,
             "settings": runtime_config.get(),
             "connection": connection,
+            "fund_symbol_pool": connection.get("fund_symbol_pool") or [],
         }), 200
 
     @app.post("/api/settings")
@@ -602,16 +633,8 @@ def register_routes(
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "JSON gövde bekleniyor"}), 400
 
-        # Token kontrolü — webhook ile aynı gizli değer (ayar değiştirmek yetkili iş).
-        from indicator_bot.delivery.http.app_factory import CONFIG_SETTINGS_KEY
-
-        settings = app.config.get(CONFIG_SETTINGS_KEY)
-        expected_token = getattr(settings, "webhook_token", None) if settings else None
-        if expected_token:
-            given = _extract_token_candidate(body)
-            if not _token_ok(expected_token, given):
-                return jsonify({"ok": False, "error": "Geçersiz veya eksik token."}), 401
-            body = {k: v for k, v in body.items() if k != "token"}
+        # Panel oturumu (@login_required) yeterli; token yalnızca /webhook için.
+        body = {k: v for k, v in body.items() if k != "token"}
 
         updated = runtime_config.update(body)
         return jsonify({"ok": True, "settings": updated}), 200
@@ -632,6 +655,11 @@ def register_routes(
             return jsonify({"ok": False, "error": "position repo yok"}), 404
 
         fund_since_iso = _fund_panel_since_iso(runtime_config)
+        binance_since_iso = _binance_panel_since_iso(runtime_config)
+        runtime_cfg = runtime_config.get() if runtime_config is not None else {}
+        fund_enabled = bool(runtime_cfg.get("fund_enabled"))
+        binance_enabled = bool(runtime_cfg.get("binance_enabled", True))
+        fund_fallback_pct = float(runtime_cfg.get("fund_fallback_stop_pct") or 1.2)
 
         open_rows = list(position_repo.list_open())
         try:
@@ -639,12 +667,19 @@ def register_routes(
         except Exception:  # noqa: BLE001
             pass
 
-        if fund_since_iso:
-            open_rows = [
-                r for r in open_rows
-                if (getattr(r, "broker", "binance") or "binance") != "fund"
-                or _fund_panel_opened_ok(getattr(r, "opened_at", None), fund_since_iso)
-            ]
+        if fund_since_iso or binance_since_iso:
+            filtered_rows = []
+            for r in open_rows:
+                broker = getattr(r, "broker", "binance") or "binance"
+                opened_at = getattr(r, "opened_at", None)
+                if broker == "fund" and fund_since_iso:
+                    if not _fund_panel_opened_ok(opened_at, fund_since_iso):
+                        continue
+                if broker == "binance" and binance_since_iso:
+                    if not _fund_panel_opened_ok(opened_at, binance_since_iso):
+                        continue
+                filtered_rows.append(r)
+            open_rows = filtered_rows
 
         # Anlık fiyatları tek seferde çekmeyi dene (varsa). Hata olursa sessizce
         # boş sözlüğe düş — pozisyon listesi yine de dönsün.
@@ -698,10 +733,17 @@ def register_routes(
             # Anlık R + TP'de beklenen kazanç (Faz 32).
             stop = r.stop_price
             tp = r.tp_price
-            if (getattr(r, "broker", "binance") or "binance") == "fund" and entry is not None:
+            stop_tp_source = "webhook" if (stop is not None or tp is not None) else None
+            broker_id = getattr(r, "broker", "binance") or "binance"
+            if broker_id == "fund" and entry is not None and fund_enabled:
                 from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
 
-                stop, tp = fund_effective_stop_tp(entry, r.side, stop, tp)
+                prev_stop, prev_tp = stop, tp
+                stop, tp = fund_effective_stop_tp(
+                    entry, r.side, stop, tp, pct=fund_fallback_pct
+                )
+                if (prev_stop is None or prev_tp is None) and stop is not None and tp is not None:
+                    stop_tp_source = "estimated" if (prev_stop is None and prev_tp is None) else "webhook"
             planned = getattr(r, "planned_r", None)
             if entry is not None and stop is not None:
                 is_long = str(r.side).upper() == "LONG"
@@ -737,19 +779,26 @@ def register_routes(
                     "expected_pnl_quote": expected_pnl_quote,
                     "stop": stop,
                     "tp": tp,
+                    "stop_tp_source": stop_tp_source,
                     "opened_at": r.opened_at,
                     "limit_expires_at": getattr(r, "limit_expires_at", None),
                 }
             )
 
-        live_snapshot = _read_fund_live_snapshot(settings) if settings else {}
-        if live_snapshot.get("positions"):
-            positions = _merge_fund_live_into_positions(positions, live_snapshot)
+        if not fund_enabled:
+            positions = [p for p in positions if (p.get("broker") or "binance") != "fund"]
 
-        # Fund OPEN DB kaydı yoksa bile canlı snapshot pozisyonları kalsın.
-        fund_live_count = len(live_snapshot.get("positions") or [])
+        live_snapshot: dict = {}
+        fund_live_count = 0
+        if fund_enabled:
+            live_snapshot = _read_fund_live_snapshot(settings) if settings else {}
+            if live_snapshot.get("positions"):
+                positions = _merge_fund_live_into_positions(
+                    positions, live_snapshot, fallback_pct=fund_fallback_pct
+                )
+            fund_live_count = len(live_snapshot.get("positions") or [])
 
-        if settings is not None:
+        if binance_enabled and settings is not None:
             try:
                 from indicator_bot.infrastructure.binance_futures.position import (
                     list_futures_open_positions,
@@ -764,11 +813,15 @@ def register_routes(
         return jsonify({
             "ok": True,
             "positions": positions,
+            "brokers": {
+                "fund_enabled": fund_enabled,
+                "binance_enabled": binance_enabled,
+            },
             "fund_live": {
                 "updated_at": live_snapshot.get("updated_at"),
                 "wallet": live_snapshot.get("wallet"),
                 "open_count": live_snapshot.get("open_count") or fund_live_count,
-                "positions": live_snapshot.get("positions") or [],
+                "positions": (live_snapshot.get("positions") or []) if fund_enabled else [],
             },
             "fund_panel_since": (
                 runtime_config.get().get("fund_panel_since")
@@ -1321,13 +1374,21 @@ def register_routes(
         from indicator_bot.infrastructure.fund.open_sync import (
             compute_fund_pnl,
             infer_fund_close_reason,
+            is_plausible_fund_pnl,
         )
+        from indicator_bot.infrastructure.position_tracker.tracker import (
+            _format_close_message,
+        )
+        from indicator_bot.infrastructure.telegram.notify import send_telegram_message
 
         body = request.get_json(silent=True) or {}
         try:
             pid = int(body.get("position_id"))
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "position_id gerekli"}), 400
+
+        notify_q = body.get("notify", True)
+        send_notify = str(notify_q).strip().lower() not in ("0", "false", "no")
 
         row = position_repo.get_active_by_id(pid)
         if row is None or getattr(row, "broker", "") != "fund":
@@ -1363,6 +1424,22 @@ def register_routes(
             row.executed_qty,
             close_price,
         )
+        max_notional = 10_000.0
+        alerts_ok = True
+        if runtime_config is not None:
+            try:
+                cfg = runtime_config.get()
+                max_notional = float(cfg.get("fund_max_notional_usdt", max_notional))
+                alerts_ok = bool(cfg.get("alerts_enabled", True))
+            except (TypeError, ValueError):
+                pass
+        if not is_plausible_fund_pnl(
+            pnl_quote, pnl_r, max_notional_usdt=max_notional
+        ):
+            pnl_quote = None
+            pnl_r = None
+            if close_reason in ("TP", "SL"):
+                close_reason = "MANUAL"
         now_iso = datetime.now(timezone.utc).isoformat()
         position_repo.close(
             pid,
@@ -1372,6 +1449,44 @@ def register_routes(
             pnl_quote=pnl_quote,
             pnl_r=pnl_r,
         )
+
+        telegram_sent = False
+        if (
+            send_notify
+            and alerts_ok
+            and settings is not None
+            and settings.telegram_bot_token
+            and settings.telegram_chat_id
+            and pnl_quote is not None
+            and not position_repo.fund_close_notify_recent(
+                row.symbol_binance, row.side
+            )
+        ):
+            msg = _format_close_message(
+                symbol=row.symbol_binance,
+                side=row.side,
+                reason=close_reason,
+                close_price=close_price,
+                pnl_quote=pnl_quote,
+                pnl_r=pnl_r,
+            )
+            telegram_sent = False
+            try:
+                telegram_sent = send_telegram_message(
+                    bot_token=settings.telegram_bot_token,
+                    chat_id=settings.telegram_chat_id,
+                    text=msg,
+                )
+                if telegram_sent:
+                    position_repo.add_event(
+                        pid,
+                        at_iso=now_iso,
+                        kind="close_notified",
+                        detail={"message": msg, "reason": close_reason},
+                        sent_to_telegram=True,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
 
         if daily_risk is not None and close_reason in ("SL", "TP", "MANUAL"):
             try:
@@ -1395,6 +1510,7 @@ def register_routes(
             "close_price": close_price,
             "pnl_quote": pnl_quote,
             "pnl_r": pnl_r,
+            "telegram_sent": bool(telegram_sent),
         }), 200
 
     @app.get("/api/fund/jobs")
@@ -1559,10 +1675,13 @@ def register_routes(
         live_count = len(live_positions) if live_positions else 0
         display_count = max(len(positions), live_count)
 
-        merged_positions = _merge_fund_live_into_positions(
-            [dict(p) for p in positions],
-            live_snapshot,
-        )
+        merged_positions = positions
+        if bool(cfg.get("fund_enabled")):
+            merged_positions = _merge_fund_live_into_positions(
+                [dict(p) for p in positions],
+                live_snapshot,
+                fallback_pct=float(cfg.get("fund_fallback_stop_pct") or 1.2),
+            )
 
         return jsonify({
             "ok": True,
@@ -1681,9 +1800,11 @@ def register_routes(
         if q_inc is not None:
             include_cancelled = str(q_inc).strip().lower() in ("1", "true", "yes")
 
-        fund_opened_since = None
+        opened_since_filter = None
         if broker_q == "fund":
-            fund_opened_since = _fund_panel_since_iso(runtime_config)
+            opened_since_filter = _fund_panel_since_iso(runtime_config)
+        elif broker_q == "binance":
+            opened_since_filter = _binance_panel_since_iso(runtime_config)
 
         if broker_q:
             trades = position_repo.list_closed(
@@ -1692,29 +1813,38 @@ def register_routes(
                 include_cancelled=include_cancelled,
                 offset=offset,
                 closed_since=closed_since,
-                opened_since=fund_opened_since,
+                opened_since=opened_since_filter,
             )
             total = position_repo.count_closed(
                 broker=broker_q,
                 include_cancelled=include_cancelled,
                 closed_since=closed_since,
-                opened_since=fund_opened_since,
+                opened_since=opened_since_filter,
             )
             summary = position_repo.pnl_summary(
                 broker=broker_q,
                 include_cancelled=include_cancelled,
                 closed_since=closed_since,
-                opened_since=fund_opened_since,
+                opened_since=opened_since_filter,
             )
+            panel_since_raw = None
+            if runtime_config is not None:
+                if broker_q == "fund":
+                    panel_since_raw = runtime_config.get().get("fund_panel_since")
+                elif broker_q == "binance":
+                    panel_since_raw = runtime_config.get().get("binance_panel_since")
             return jsonify({
                 "ok": True,
                 "broker": broker_q,
                 "include_cancelled": include_cancelled,
                 "since": since_q or None,
                 "fund_panel_since": (
-                    runtime_config.get().get("fund_panel_since")
-                    if broker_q == "fund" and runtime_config is not None else None
+                    panel_since_raw if broker_q == "fund" else None
                 ),
+                "binance_panel_since": (
+                    panel_since_raw if broker_q == "binance" else None
+                ),
+                "panel_since": panel_since_raw,
                 "summary": summary,
                 "trades": trades,
                 "pagination": {
@@ -1741,7 +1871,9 @@ def register_routes(
         )
         summary_by_broker = {
             "binance": position_repo.pnl_summary(
-                broker="binance", include_cancelled=include_cancelled
+                broker="binance",
+                include_cancelled=include_cancelled,
+                opened_since=_binance_panel_since_iso(runtime_config),
             ),
             "fund": position_repo.pnl_summary(
                 broker="fund",
@@ -1762,6 +1894,198 @@ def register_routes(
                 "total": total,
                 "total_pages": max(1, (total + per_page - 1) // per_page),
             },
+        }), 200
+
+    @app.get("/api/stats")
+    @login_required
+    def get_stats():
+        """
+        Sembol + timeframe bazında TP/SL/winrate özeti.
+        ?days=7|10|30&broker=binance|fund&symbol=DOGEUSDT&timeframe=15
+        """
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+
+        try:
+            days = int(request.args.get("days", 7))
+        except (TypeError, ValueError):
+            days = 7
+        if days not in (1, 3, 7, 15, 30):
+            days = 7 if days < 3 else (3 if days < 7 else (7 if days < 15 else (15 if days < 30 else 30)))
+
+        broker_q = (request.args.get("broker") or "").strip().lower() or None
+        if broker_q and broker_q not in ("binance", "fund"):
+            return jsonify({"ok": False, "error": "broker binance|fund olmalı"}), 400
+
+        symbol_q = (request.args.get("symbol") or "").strip().upper() or None
+        timeframe_q = request.args.get("timeframe")
+        if timeframe_q is not None:
+            timeframe_q = str(timeframe_q).strip()
+
+        include_cancelled = True
+        if runtime_config is not None:
+            try:
+                include_cancelled = bool(
+                    runtime_config.get().get("include_cancelled_in_pnl", False)
+                )
+            except Exception:  # noqa: BLE001
+                include_cancelled = False
+        q_inc = request.args.get("include_cancelled")
+        if q_inc is not None:
+            include_cancelled = str(q_inc).strip().lower() in ("1", "true", "yes")
+
+        opened_since_filter = None
+        if broker_q == "fund":
+            opened_since_filter = _fund_panel_since_iso(runtime_config)
+        elif broker_q == "binance":
+            opened_since_filter = _binance_panel_since_iso(runtime_config)
+
+        result = position_repo.stats_by_symbol_timeframe(
+            days=days,
+            broker=broker_q,
+            symbol=symbol_q,
+            timeframe=timeframe_q,
+            include_cancelled=include_cancelled,
+            opened_since=opened_since_filter,
+        )
+
+        stats_watch: list[str] = []
+        if runtime_config is not None:
+            try:
+                stats_watch = list(runtime_config.get().get("stats_watch_symbols") or [])
+            except Exception:  # noqa: BLE001
+                stats_watch = []
+
+        return jsonify({
+            "ok": True,
+            "stats_watch_symbols": stats_watch,
+            **result,
+        }), 200
+
+    @app.get("/api/fund/breakout-stats")
+    @login_required
+    def get_fund_breakout_stats():
+        """
+        Breakout doğrulanmış fon istatistikleri (JSON kaynak).
+        Dönemler: 1, 3, 7, 15, 30 gün — kapalı işlem kapanış tarihine göre.
+        """
+        from indicator_bot.infrastructure.fund.breakout_canonical import (
+            breakout_stats_summary,
+            canonical_json_path,
+        )
+
+        try:
+            summary = breakout_stats_summary()
+        except FileNotFoundError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+        return jsonify({
+            "ok": True,
+            **summary,
+            "labels": {
+                "baseline": "Doğrulanmış geçmiş (Tem 20–25)",
+                "screenshot_20260808": "Breakout SS (4–8 Ağu)",
+            },
+            "json_exists": canonical_json_path().is_file(),
+        }), 200
+
+    @app.get("/api/stats/periods")
+    @login_required
+    def get_stats_periods():
+        """
+        Broker DB istatistikleri — 1/3/7/15/30 gün (Binance webhook kayıtları).
+        ?broker=binance (varsayılan)
+        """
+        if position_repo is None:
+            return jsonify({"ok": False, "error": "position repo yok"}), 404
+
+        broker_q = (request.args.get("broker") or "binance").strip().lower()
+        if broker_q not in ("binance", "fund"):
+            return jsonify({"ok": False, "error": "broker binance|fund olmalı"}), 400
+
+        include_cancelled = True
+        if runtime_config is not None:
+            try:
+                include_cancelled = bool(
+                    runtime_config.get().get("include_cancelled_in_pnl", False)
+                )
+            except Exception:  # noqa: BLE001
+                include_cancelled = False
+        q_inc = request.args.get("include_cancelled")
+        if q_inc is not None:
+            include_cancelled = str(q_inc).strip().lower() in ("1", "true", "yes")
+
+        opened_since_filter = None
+        if broker_q == "fund":
+            opened_since_filter = _fund_panel_since_iso(runtime_config)
+        elif broker_q == "binance":
+            opened_since_filter = _binance_panel_since_iso(runtime_config)
+
+        def _period_block(days: int) -> dict[str, Any]:
+            raw = position_repo.stats_by_symbol_timeframe(
+                days=days,
+                broker=broker_q,
+                include_cancelled=include_cancelled,
+                opened_since=opened_since_filter,
+            )
+            s = raw["summary"]
+            decided = s["decided"]
+            wins = s["wins"]
+            losses = s["losses"]
+            return {
+                "days": days,
+                "since": raw["since"],
+                "total": s["total"],
+                "tp": s["tp"],
+                "sl": s["sl"],
+                "other": s["other"],
+                "decided": decided,
+                "wins": wins,
+                "losses": losses,
+                "win_rate": s["win_rate"],
+                "profit_rate": round((wins / (wins + losses)) * 100.0, 1)
+                if (wins + losses) else 0.0,
+                "net_pnl": round(float(s["pnl"]), 2),
+                "by_symbol": [
+                    {
+                        "symbol": r["symbol"],
+                        "total": r["total"],
+                        "tp": r["tp"],
+                        "sl": r["sl"],
+                        "win_rate": r["win_rate"],
+                        "pnl": round(float(r["pnl"]), 2),
+                    }
+                    for r in raw["rows"]
+                ],
+            }
+
+        periods = {str(d): _period_block(d) for d in (1, 3, 7, 15, 30)}
+
+        stats_watch: list[str] = []
+        if runtime_config is not None:
+            try:
+                stats_watch = list(runtime_config.get().get("stats_watch_symbols") or [])
+            except Exception:  # noqa: BLE001
+                stats_watch = []
+
+        panel_since = None
+        if runtime_config is not None:
+            try:
+                key = "fund_panel_since" if broker_q == "fund" else "binance_panel_since"
+                panel_since = runtime_config.get().get(key)
+            except Exception:  # noqa: BLE001
+                panel_since = None
+
+        return jsonify({
+            "ok": True,
+            "broker": broker_q,
+            "source": "db",
+            "panel_since": panel_since,
+            "stats_watch_symbols": stats_watch,
+            "periods": periods,
+            "period_keys": ["1", "3", "7", "15", "30"],
         }), 200
 
     @app.get("/api/changelog")

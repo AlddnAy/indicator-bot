@@ -731,7 +731,8 @@ class TestProtectionGuard:
 
 
 class TestFundRemoteClosure:
-    def test_fund_remote_closes_at_one_pct_tp(self, db_setup):
+    def test_fund_remote_tracker_does_not_close(self, db_setup):
+        """Remote modda kapanış worker'a bırakılır — tracker kapatmamalı."""
         factory, repo, pid = db_setup
         conn = factory.get()
         conn.execute(
@@ -752,36 +753,9 @@ class TestFundRemoteClosure:
         row = conn.execute(
             "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
         ).fetchone()
-        assert row["status"] == "CLOSED_TP"
-        assert row["close_reason"] == "TP"
+        assert row["status"] == "OPEN"
 
-    def test_fund_remote_closes_at_one_pct_sl(self, db_setup):
-        factory, repo, pid = db_setup
-        conn = factory.get()
-        conn.execute(
-            "UPDATE positions SET broker='fund', stop_price=NULL, tp_price=NULL, "
-            "entry_price=1.1096, executed_qty=4009, side='LONG', symbol_binance='XRPUSDT' "
-            "WHERE id=?",
-            (pid,),
-        )
-        conn.commit()
-        s = _base_settings(breakout_mode="remote")
-        tracker = PositionTracker(
-            s,
-            repo,
-            price_fetcher=lambda base, syms: {"XRPUSDT": 1.098},
-            notifier=lambda **kw: True,
-        )
-        tracker._tick()
-        row = conn.execute(
-            "SELECT status, close_reason FROM positions WHERE id=?", (pid,)
-        ).fetchone()
-        assert row["status"] == "CLOSED_SL"
-        assert row["close_reason"] == "SL"
-
-
-class TestFundRemoteClosure:
-    def test_fund_remote_closes_at_one_pct_tp(self, db_setup):
+    def test_fund_paper_still_closes_at_one_pct_tp(self, db_setup):
         factory, repo, pid = db_setup
         conn = factory.get()
         conn.execute(
@@ -791,7 +765,7 @@ class TestFundRemoteClosure:
             (pid,),
         )
         conn.commit()
-        s = _base_settings(breakout_mode="remote")
+        s = _base_settings(breakout_mode="paper")
         tracker = PositionTracker(
             s,
             repo,
@@ -805,7 +779,7 @@ class TestFundRemoteClosure:
         assert row["status"] == "CLOSED_TP"
         assert row["close_reason"] == "TP"
 
-    def test_fund_remote_closes_at_one_pct_sl(self, db_setup):
+    def test_fund_paper_closes_at_one_pct_sl(self, db_setup):
         factory, repo, pid = db_setup
         conn = factory.get()
         conn.execute(
@@ -815,7 +789,7 @@ class TestFundRemoteClosure:
             (pid,),
         )
         conn.commit()
-        s = _base_settings(breakout_mode="remote")
+        s = _base_settings(breakout_mode="paper")
         tracker = PositionTracker(
             s,
             repo,

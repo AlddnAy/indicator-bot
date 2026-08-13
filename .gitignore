@@ -220,4 +220,16 @@ __marimo__/
 # Breakout Playwright oturum (secret)
 data/breakout_storage_state.json
 data/breakout_shots/
+data/breakout_watch_profile/
+data/*.db
+data/*.db-*
+data/fund_positions_backup_*.json
+data/fund_breakout_stats_snapshot.json
+data/runtime_config.json
+data/fund_worker_watchlist.json
+
+# Yerel geçici / debug
+tmp_*.py
+tmp_*.png
+.cursor/
 

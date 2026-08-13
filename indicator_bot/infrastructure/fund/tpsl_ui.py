@@ -54,15 +54,20 @@ def dismiss_position_detail(page: Any) -> None:
 
 
 def open_positions_tab(page: Any) -> None:
-    for name in ("Pozisyonlar", "Positions"):
-        tab = page.get_by_role("tab", name=re.compile(name, re.I))
-        if tab.count() == 0:
-            tab = page.get_by_text(re.compile(rf"^{name}", re.I))
-        if tab.count() > 0:
+    """Alt panel / sekme — Pozisyonlar sekmesine geç."""
+    for name in ("Pozisyonlar", "Positions", "Open Positions", "Open positions"):
+        for factory in (
+            lambda n=name: page.get_by_role("tab", name=re.compile(re.escape(n), re.I)),
+            lambda n=name: page.get_by_role("button", name=re.compile(re.escape(n), re.I)),
+            lambda n=name: page.get_by_text(re.compile(rf"^{re.escape(n)}$", re.I)),
+            lambda n=name: page.locator(f'[aria-label*="{name}" i]'),
+        ):
             try:
-                tab.first.click(force=True, timeout=2500)
-                page.wait_for_timeout(400)
-                return
+                tab = factory()
+                if tab.count() > 0 and tab.first.is_visible():
+                    tab.first.click(force=True, timeout=2500)
+                    page.wait_for_timeout(450)
+                    return
             except Exception:  # noqa: BLE001
                 continue
 
@@ -236,8 +241,14 @@ def list_open_positions_detailed(page: Any) -> list[dict[str, Any]]:
             if (!size_usd) {
               const usdNums = (t.match(/(\\d+(?:\\.\\d+)?)\\s*USD/g) || [])
                 .map(s => parseNum(s.replace(/\\s*USD/i, '')))
-                .filter(v => v != null && v >= 1);
-              if (usdNums.length) size_usd = Math.max(...usdNums);
+                .filter(v => v != null && v >= 1 && v <= 25000);
+              if (usdNums.length) {
+                const pnlAbs = pnl_quote != null ? Math.abs(pnl_quote) : 0;
+                const filtered = usdNums.filter(v =>
+                  (pnlAbs <= 0 || Math.abs(v - pnlAbs) > 0.05) && v <= 25000
+                );
+                if (filtered.length) size_usd = filtered[0];
+              }
             }
             const priceCandidates = allFloats.filter(n => {
               if (size_usd != null && Math.abs(n - size_usd) < 0.01) return false;

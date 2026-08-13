@@ -47,6 +47,7 @@ def _insert_closed(
     opened_at: str,
     closed_at: str,
     broker: str = "binance",
+    timeframe: str | None = None,
 ) -> None:
     """Doğrudan kapalı pozisyon satırı ekler — closed_at'i tam kontrol için ham INSERT."""
     with conn:
@@ -64,10 +65,10 @@ def _insert_closed(
                 stop_price, tp_price, tp_order_id, sl_order_id,
                 status, closed_at, close_price, close_reason, pnl_quote, pnl_r,
                 broker
-            ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL,
+            ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL,
                       ?, ?, ?, ?, ?, ?, ?)
             """,
-            (signal_id, opened_at, symbol, side, entry, qty,
+            (signal_id, opened_at, symbol, side, timeframe, entry, qty,
              status, closed_at, close, reason, pnl_quote, pnl_r, broker),
         )
 
@@ -141,6 +142,46 @@ class TestPnlSummaryAndClosed:
         assert len(page_2) == 1
         assert page_2[0]["symbol"] == "ETHUSDT"
         assert position_repo.pnl_summary(closed_since=since)["total_pnl"] == pytest.approx(10.0)
+
+    def test_stats_by_symbol_timeframe(self, repo):
+        position_repo, f = repo
+        conn = f.get()
+        now = datetime.now(timezone.utc)
+
+        _insert_closed(
+            conn, symbol="DOGEUSDT", side="LONG", entry=0.1, close=0.11, qty=1000.0,
+            pnl_quote=100.0, pnl_r=2.0, reason="TP", status="CLOSED_TP",
+            opened_at=_iso(now - timedelta(days=1)),
+            closed_at=_iso(now - timedelta(hours=5)),
+            timeframe="15",
+        )
+        _insert_closed(
+            conn, symbol="DOGEUSDT", side="LONG", entry=0.1, close=0.09, qty=1000.0,
+            pnl_quote=-100.0, pnl_r=-1.0, reason="SL", status="CLOSED_SL",
+            opened_at=_iso(now - timedelta(days=2)),
+            closed_at=_iso(now - timedelta(days=1)),
+            timeframe="15",
+        )
+        _insert_closed(
+            conn, symbol="XRPUSDT", side="SHORT", entry=1.0, close=0.9, qty=100.0,
+            pnl_quote=10.0, pnl_r=1.0, reason="TP", status="CLOSED_TP",
+            opened_at=_iso(now - timedelta(days=1)),
+            closed_at=_iso(now - timedelta(hours=2)),
+            timeframe="60",
+            broker="fund",
+        )
+
+        stats = position_repo.stats_by_symbol_timeframe(days=7, broker="binance")
+        assert stats["summary"]["tp"] == 1
+        assert stats["summary"]["sl"] == 1
+        assert stats["summary"]["win_rate"] == pytest.approx(50.0)
+        assert len(stats["rows"]) == 1
+        assert stats["rows"][0]["symbol"] == "DOGEUSDT"
+        assert stats["rows"][0]["timeframe"] == "15"
+
+        fund_stats = position_repo.stats_by_symbol_timeframe(days=7, broker="fund")
+        assert fund_stats["summary"]["tp"] == 1
+        assert fund_stats["rows"][0]["symbol"] == "XRPUSDT"
 
     def test_empty_summary_is_zero(self, repo):
         """Hiç kapalı işlem yoksa tüm değerler 0; win_rate 0.0 (payda koruması)."""
@@ -230,6 +271,33 @@ class TestEndpoints:
         assert "summary_by_broker" in data
         assert "binance" in data["summary_by_broker"]
         assert "fund" in data["summary_by_broker"]
+
+    def test_stats_ok_shape(self, safe_settings):
+        app = create_app(safe_settings)
+        resp = _authed_client(app).get("/api/stats?broker=binance&days=7")
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["ok"] is True
+        assert data["days"] == 7
+        s = data["summary"]
+        for key in ("tp", "sl", "total", "win_rate", "pnl"):
+            assert key in s
+        assert isinstance(data["rows"], list)
+        assert "available_symbols" in data
+        assert "stats_watch_symbols" in data
+
+    def test_stats_periods_ok_shape(self, safe_settings):
+        app = create_app(safe_settings)
+        resp = _authed_client(app).get("/api/stats/periods?broker=binance")
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["ok"] is True
+        assert data["broker"] == "binance"
+        for key in ("1", "3", "7", "15", "30"):
+            assert key in data["periods"]
+            p = data["periods"][key]
+            assert "net_pnl" in p
+            assert "by_symbol" in p
 
     def test_changelog_missing_file_returns_empty(self, safe_settings, tmp_path, monkeypatch):
         """changelog.json yoksa hata değil, boş liste dönmeli."""

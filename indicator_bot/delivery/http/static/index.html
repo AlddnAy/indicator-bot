@@ -112,11 +112,42 @@
   table.fund-hist .sym-ticker{font-weight:700}
   table.fund-hist .fund-ref{font-family:ui-monospace,Consolas,monospace;font-size:.74rem;color:var(--muted)}
 
+  /* Breakout doğrulanmış fon istatistikleri */
+  .fund-stats-card{border-color:#2f4a32;background:linear-gradient(180deg,var(--panel) 0%,#142018 100%)}
+  .verified-banner{display:flex;align-items:flex-start;gap:.6rem;padding:.65rem .8rem;border-radius:10px;
+    background:var(--okbg);border:1px solid #1e4a35;font-size:.78rem;color:#a8dcc0;margin-bottom:.85rem;line-height:1.45}
+  .period-pills{display:flex;flex-wrap:wrap;gap:.35rem;margin-bottom:.75rem}
+  .period-pills button{border:1px solid var(--border2);background:var(--panel2);color:var(--muted);
+    border-radius:999px;padding:.35rem .75rem;font-size:.76rem;font-weight:700;cursor:pointer}
+  .period-pills button.active{color:#fff;background:linear-gradient(135deg,#2d6a3e,#1e4a35);border-color:#3ecf8e}
+  .stats-hero{display:grid;gap:.65rem;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));margin-bottom:.75rem}
+  .stats-hero .metric{border-color:#2a4030}
+  .stats-hero .metric .val{font-size:1.35rem}
+  .period-overview{display:grid;gap:.55rem;grid-template-columns:repeat(auto-fit,minmax(7.5rem,1fr));margin:.85rem 0}
+  .period-mini{background:var(--panel2);border:1px solid var(--border);border-radius:11px;padding:.55rem .65rem;cursor:pointer;transition:.15s}
+  .period-mini:hover,.period-mini.active{border-color:#3ecf8e;background:#122018}
+  .period-mini .pm-label{font-size:.68rem;color:var(--muted);font-weight:700;text-transform:uppercase}
+  .period-mini .pm-pnl{font-size:1rem;font-weight:800;margin-top:.15rem}
+  .period-mini .pm-meta{font-size:.68rem;color:var(--faint);margin-top:.1rem}
+  .webhook-stats-card{position:relative;padding-top:1.25rem}
+  .webhook-stats-card .warn-stripe{position:absolute;top:0;left:0;right:0;height:3px;
+    background:linear-gradient(90deg,var(--warn),#c77d15);border-radius:var(--r) var(--r) 0 0}
+  .badge-verified{display:inline-flex;align-items:center;gap:.3rem;font-size:.68rem;font-weight:800;
+    padding:.15rem .5rem;border-radius:999px;background:var(--okbg);color:var(--ok);border:1px solid #1e4a35}
+  .badge-experimental{display:inline-flex;align-items:center;gap:.3rem;font-size:.68rem;font-weight:800;
+    padding:.15rem .5rem;border-radius:999px;background:var(--warnbg);color:var(--warn);border:1px solid #5a4a1e}
+  .stats-split{align-items:start}
+  .binance-stats-card{border-color:#2a3f66;background:linear-gradient(180deg,var(--panel) 0%,#121a28 100%)}
+  .binance-stats-card .stats-hero .metric{border-color:#24304a}
+  .info-banner{display:flex;align-items:flex-start;gap:.6rem;padding:.65rem .8rem;border-radius:10px;
+    background:#1a2740;border:1px solid #2a3f66;font-size:.78rem;color:#9ec5ff;margin-bottom:.85rem;line-height:1.45}
+  .stats-source-meta{font-size:.72rem;color:var(--faint);margin-top:.5rem}
+
   /* Ayar formu */
   .field{margin-bottom:.9rem}
   .field label{display:block;font-size:.82rem;font-weight:600;margin-bottom:.3rem}
   .field .desc{font-size:.74rem;color:var(--muted);margin-bottom:.35rem}
-  .field input[type=number],.field input[type=password],.field input[type=text]{
+  .field input[type=number],.field input[type=password],.field input[type=text],.field input[type=date]{
     width:100%;max-width:16rem;background:var(--bg2);color:var(--text);
     border:1px solid var(--border2);border-radius:9px;padding:.5rem .65rem;font-size:.9rem}
   .field input:focus{outline:0;border-color:var(--accent)}
@@ -198,6 +229,29 @@
   .sess-pill.ok{background:var(--okbg);color:var(--ok);border-color:#1e4a35}
   .sess-pill.bad{background:var(--errbg);color:var(--err);border-color:#5a2a2e}
   .sess-pill.warn{background:var(--warnbg);color:var(--warn);border-color:#5a4a1e}
+
+  /* Fund coin havuzu */
+  .coin-toolbar{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-bottom:.85rem}
+  .coin-search-wrap{flex:1;min-width:11rem;max-width:20rem}
+  .coin-search-wrap input{width:100%;background:var(--bg2);color:var(--text);
+    border:1px solid var(--border2);border-radius:10px;padding:.52rem .7rem;font-size:.88rem}
+  .coin-search-wrap input:focus{outline:0;border-color:var(--accent)}
+  .coin-stats{font-size:.8rem;color:var(--muted);font-weight:600}
+  .coin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(5.4rem,1fr));gap:.45rem;
+    max-height:28rem;overflow-y:auto;padding:.15rem .1rem .3rem}
+  .coin-chip{display:flex;flex-direction:column;align-items:center;justify-content:center;
+    min-height:3.1rem;border:1px solid var(--border);border-radius:12px;padding:.4rem .25rem;
+    cursor:pointer;transition:.14s;background:var(--panel2);user-select:none}
+  .coin-chip:hover{border-color:var(--border2);background:#1c2838}
+  .coin-chip.on{border-color:#3d9a52;background:linear-gradient(180deg,#1a2e22,#152318);
+    box-shadow:0 0 0 1px rgba(62,207,142,.15)}
+  .coin-chip .sym{font-size:.82rem;font-weight:800;letter-spacing:.2px}
+  .coin-chip.on .sym{color:#8fd99a}
+  .coin-chip .pair{font-size:.62rem;color:var(--faint);margin-top:.12rem;font-weight:600}
+  .coin-chip.hidden{display:none}
+  nav.tabs button.broker-only:not(.show){display:none}
+  .broker-settings{display:none}
+  .broker-settings.show{display:block}
 </style>
 </head>
 <body>
@@ -260,6 +314,8 @@
     <button data-page="genel" class="active">📊 Genel Bakış</button>
     <button data-page="canli">⚡ Canlı İşlemler</button>
     <button data-page="rapor">📈 Kâr Raporu</button>
+    <button data-page="istatistikler">📉 İstatistikler</button>
+    <button data-page="fund-coinler" class="broker-only" data-broker-only="fund" id="tabFundCoins">🪙 Coin Havuzu</button>
     <button data-page="ayarlar">⚙️ Ayarlar</button>
     <button data-page="kullanicilar">👥 Kullanıcılar</button>
     <button data-page="wiki">📖 Wiki</button>
@@ -385,7 +441,7 @@
       <div class="toolbar">
         <div>
           <h2><span class="broker-chip" id="histChip">—</span> Geçmiş</h2>
-          <div class="hint" style="margin:0">2 Temmuz 2026 ve sonrası · sayfa başına 50 işlem</div>
+          <div class="hint" id="histReportHint" style="margin:0">Panel ayarlarındaki kâr başlangıç tarihine göre · sayfa başına 50 işlem</div>
         </div>
         <button class="btn ghost" id="raporRefresh">↻ Yenile</button>
       </div>
@@ -406,59 +462,131 @@
     </div>
   </section>
 
-  <!-- ── AYARLAR ─────────────────────────────────────────────────────── -->
-  <section class="page" id="page-ayarlar">
-    <div class="card">
-      <h2>Canlı Ayarlar</h2>
-      <div class="hint">Değişiklikler anında geçerli olur — bot yeniden başlatılmaz.</div>
-
-      <div class="subhead">Broker Şalterleri (Faz 31)</div>
-      <div class="toggles">
-        <label class="toggle"><input type="checkbox" id="s_binance_enabled"> Binance Aktif</label>
-        <label class="toggle"><input type="checkbox" id="s_fund_enabled"> Fon Broker Aktif</label>
-      </div>
-      <div class="hint" id="brokerConnHint" style="margin:-.5rem 0 .5rem">
-        Aynı TradingView alarmı her iki broker'a da gidebilir; bağımsız aç/kapa.
-      </div>
-      <div class="field"><label>Fon Risk Modu (R)</label>
-        <div class="desc">Bakiye yüzdesi risk (sinyaldeki risk_yuzde yok sayılır). 1.0R=%1 · 0.7R=%0.7 · 0.5R=%0.5. Her işlem hedefi her zaman 1R TP.</div>
-        <div class="toggles" style="margin-bottom:.4rem">
-          <label class="toggle"><input type="radio" name="fund_risk_preset" value="0.5"> 0.5R (%0.5)</label>
-          <label class="toggle"><input type="radio" name="fund_risk_preset" value="0.7"> 0.7R (%0.7)</label>
-          <label class="toggle"><input type="radio" name="fund_risk_preset" value="1.0"> 1.0R (%1)</label>
+  <!-- ── İSTATİSTİKLER (her iki broker — bağımsız) ───────────────────── -->
+  <section class="page" id="page-istatistikler">
+    <div class="card" style="padding-bottom:.85rem">
+      <h2>📉 İstatistikler</h2>
+      <div class="hint" style="margin:0">Binance ve Fon ayrı veri kaynakları · seçili brokera bağlı değil · her ikisi de aynı anda görünür</div>
+    </div>
+    <div class="split2 stats-split">
+      <div class="card fund-stats-card" id="fundBreakoutStatsCard">
+        <div class="toolbar">
+          <div>
+            <h2><span class="broker-chip fund">FON</span> Breakout
+              <span class="badge-verified">✓ Doğrulanmış</span></h2>
+            <div class="hint" style="margin:0">JSON kaynak · Breakout kapalı pozisyon SS + Tem baseline</div>
+          </div>
+          <button class="btn ghost" id="fundStatsRefresh">↻</button>
         </div>
-        <input type="number" id="s_fund_risk_r" step="0.1" min="0.5" max="2"></div>
-      <div class="field"><label>Fon Bakiye (USDT)</label>
-        <div class="desc">Risk boyutlandırma bakiyesi (paper veya remote). Örn. 100000 → 0.5R = işlem başına 500$ risk.</div>
-        <input type="number" id="s_fund_paper_balance_usdt" step="100" min="100"></div>
-
-      <div class="subhead">Fon Coinleri (Breakout)</div>
-      <div class="hint">Sadece işaretli coinlerde fon işlemi açılır. Varsayılan: DOGE + XRP. Havuzdan istediğin kadar seç; max 3 eşzamanlı işlem.</div>
-      <div class="toggles" id="fundSymbolToggles" style="flex-wrap:wrap;gap:.4rem .8rem"></div>
-
-      <div class="subhead">Fon Bağlantı Testi</div>
-      <div class="hint">Remote modda iş PC worker kuyruğuna gider. Live modda sunucu Playwright dener (Cloudflare riski). 1–3 dk sürebilir.</div>
-      <div class="savebar" style="margin-top:.2rem">
-        <button type="button" class="btn ghost" id="fundTestBtn">🧪 Fund test (DOGE mini LIMIT)</button>
-        <span class="savemsg" id="fundTestMsg"></span>
+        <div class="verified-banner">
+          <span>📋</span>
+          <div><b>Tem baseline</b> (20–25 Tem) + <b>Ağu SS</b> (4–8). Hayalet/sync DB satırları dahil değil.</div>
+        </div>
+        <div class="period-overview" id="fundPeriodOverview"></div>
+        <div class="period-pills" id="fundPeriodPills">
+          <button type="button" data-days="1">1g</button>
+          <button type="button" data-days="3">3g</button>
+          <button type="button" data-days="7" class="active">7g</button>
+          <button type="button" data-days="15">15g</button>
+          <button type="button" data-days="30">30g</button>
+        </div>
+        <div class="stats-hero">
+          <div class="metric"><div class="label">Net PnL</div><div class="val sm" id="fbPnl">—</div></div>
+          <div class="metric"><div class="label">Winrate</div><div class="val sm" id="fbWinRate">—</div></div>
+          <div class="metric"><div class="label">İşlem</div><div class="val sm neu" id="fbTotal">—</div></div>
+          <div class="metric"><div class="label">TP / SL</div><div class="val sm" id="fbTpSl">—</div></div>
+        </div>
+        <div class="tablewrap">
+          <table id="fundBreakoutSymTable">
+            <thead><tr><th>Sembol</th><th>#</th><th>TP</th><th>SL</th><th>WR</th><th>PnL</th></tr></thead>
+            <tbody><tr><td colspan="6" class="empty">yükleniyor…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="stats-source-meta" id="fundStatsMeta">—</div>
       </div>
 
-      <div class="subhead">PC Worker Kuyruğu</div>
-      <div class="hint">Bekleyen (pending) işleri buradan iptal edebilirsin. claimed = PC’de çalışıyor — panelden durmaz, worker’da Ctrl+C.</div>
-      <div class="savebar" style="margin:.2rem 0 .5rem">
-        <button type="button" class="btn ghost sm" id="fundJobsRefresh">↻ Yenile</button>
-        <span class="savemsg" id="fundJobsMsg"></span>
+      <div class="card binance-stats-card" id="binanceStatsCard">
+        <div class="toolbar">
+          <div>
+            <h2><span class="broker-chip binance">BINANCE</span> Futures
+              <span class="badge-experimental">DB</span></h2>
+            <div class="hint" style="margin:0">Kapalı işlemler · webhook timeframe · sembol bazlı özet</div>
+          </div>
+          <button class="btn ghost" id="binStatsRefresh">↻</button>
+        </div>
+        <div class="info-banner">
+          <span>📡</span>
+          <div>TradingView webhook kayıtlarından. Timeframe alanı alarmdan gelmeli; yeni coin denemesi için Ayarlar → stats-only listesi.</div>
+        </div>
+        <div class="period-overview" id="binPeriodOverview"></div>
+        <div class="period-pills" id="binPeriodPills">
+          <button type="button" data-days="1">1g</button>
+          <button type="button" data-days="3">3g</button>
+          <button type="button" data-days="7" class="active">7g</button>
+          <button type="button" data-days="15">15g</button>
+          <button type="button" data-days="30">30g</button>
+        </div>
+        <div class="stats-hero">
+          <div class="metric"><div class="label">Net PnL</div><div class="val sm" id="binPnl">—</div></div>
+          <div class="metric"><div class="label">Winrate</div><div class="val sm" id="binWinRate">—</div></div>
+          <div class="metric"><div class="label">İşlem</div><div class="val sm neu" id="binTotal">—</div></div>
+          <div class="metric"><div class="label">TP / SL</div><div class="val sm" id="binTpSl">—</div></div>
+        </div>
+        <div class="tablewrap">
+          <table id="binStatsSymTable">
+            <thead><tr><th>Sembol</th><th>#</th><th>TP</th><th>SL</th><th>WR</th><th>PnL</th></tr></thead>
+            <tbody><tr><td colspan="6" class="empty">yükleniyor…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="stats-source-meta" id="binStatsMeta">—</div>
+        <div class="hint" id="binStatsWatchHint" style="margin-top:.45rem">—</div>
       </div>
-      <div class="tablewrap">
-        <table id="fundJobsTable">
-          <thead><tr>
-            <th>#</th><th>Durum</th><th>İş</th><th>Detay</th><th>Zaman</th><th></th>
-          </tr></thead>
-          <tbody><tr><td colspan="6" class="empty">yükleniyor…</td></tr></tbody>
-        </table>
-      </div>
+    </div>
+  </section>
 
-      <div class="subhead">Genel</div>
+  <!-- ── FON COİN HAVUZU (yalnızca FON broker) ───────────────────────── -->
+  <section class="page" id="page-fund-coinler">
+    <div class="card">
+      <div class="toolbar">
+        <div>
+          <h2><span class="broker-chip fund">FON</span> Coin Havuzu</h2>
+          <div class="hint">Breakout'ta işlem açılacak coinleri seç. Alarm yalnızca işaretli sembollerde Fund kuyruğuna girer.</div>
+        </div>
+      </div>
+      <div class="coin-toolbar">
+        <div class="coin-search-wrap">
+          <input type="search" id="fundCoinSearch" placeholder="Coin ara… (LINK, SOL, HYPE)" autocomplete="off">
+        </div>
+        <button type="button" class="btn ghost sm" id="fundCoinSelectAll">Tümünü seç</button>
+        <button type="button" class="btn ghost sm" id="fundCoinClearAll">Temizle</button>
+        <span class="coin-stats" id="fundCoinStats">— seçili</span>
+      </div>
+      <div class="coin-grid" id="fundCoinGrid"></div>
+      <div class="hint" style="margin-top:.75rem">Breakout MARKET listesindeki 55 coin · max eşzamanlı işlem <b>Ayarlar</b> sekmesinden.</div>
+      <div class="savebar">
+        <button class="btn" id="saveCoinsBtn">💾 Coinleri Kaydet</button>
+        <span class="savemsg" id="saveCoinsMsg"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── AYARLAR (broker'a göre) ───────────────────────────────────── -->
+  <section class="page" id="page-ayarlar">
+
+    <div class="card broker-settings" id="settingsBinance">
+      <h2><span class="broker-chip binance">BINANCE</span> Ayarlar</h2>
+      <div class="hint">Binance Futures — webhook ve kâr raporu.</div>
+      <div class="subhead">Broker</div>
+      <div class="toggles"><label class="toggle"><input type="checkbox" id="s_binance_enabled"> Binance Aktif</label></div>
+      <div class="hint" id="binanceConnHint" style="margin:-.5rem 0 .5rem">—</div>
+      <div class="subhead">Kâr raporu başlangıcı</div>
+      <div class="field"><label>Bu tarihten sonraki işlemler</label>
+        <input type="date" id="s_binance_panel_since"></div>
+      <div class="subhead">Yeni coin istatistik (işlem açmadan)</div>
+      <div class="field"><label>Stats-only izleme listesi</label>
+        <input type="text" id="s_stats_watch_symbols" placeholder="PEPEUSDT, WIFUSDT" autocomplete="off">
+        <div class="desc">TV'de indikatörü grafiğe ekle → alarm kur → webhook'a <code>stats_only: true</code> ekle. Pine kaynağı gerekmez.</div></div>
+      <div class="subhead">Genel şalterler</div>
       <div class="toggles">
         <label class="toggle"><input type="checkbox" id="s_trading_enabled"> İşlem Açık</label>
         <label class="toggle"><input type="checkbox" id="s_allow_long"> LONG İzin</label>
@@ -466,41 +594,65 @@
         <label class="toggle"><input type="checkbox" id="s_alerts_enabled"> Telegram Bildirim</label>
         <label class="toggle"><input type="checkbox" id="s_ayni_yon_ekleme"> Aynı Yönde Ekle</label>
       </div>
-      <div class="hint" style="margin:-.5rem 0 .5rem">"Aynı Yönde Ekle" açıkken: aynı sembolde aynı yönde ikinci sinyal gelirse pozisyona eklenir.</div>
-
-      <div class="subhead">Risk & Pozisyon</div>
+      <div class="subhead">Risk &amp; pozisyon</div>
       <div class="formgrid">
-        <div class="field"><label>Risk %</label><div class="desc">Pozisyon başına risk (bakiye %)</div>
-          <input type="number" id="s_default_risk_yuzde" step="0.5" min="0.01" max="100"></div>
-        <div class="field"><label>Kaldıraç (x)</label><div class="desc">Futures kaldıracı</div>
-          <input type="number" id="s_futures_leverage" step="1" min="1" max="125"></div>
-        <div class="field"><label>Varsayılan Stop %</label><div class="desc">Sinyalde stop yoksa</div>
-          <input type="number" id="s_default_stop_yuzde" step="0.1" min="0.01" max="99"></div>
-        <div class="field"><label>Varsayılan TP (R)</label><div class="desc">Sinyalde TP yoksa risk katı</div>
-          <input type="number" id="s_default_tp_r" step="0.1" min="0"></div>
+        <div class="field"><label>Risk %</label><input type="number" id="s_default_risk_yuzde" step="0.5" min="0.01" max="100"></div>
+        <div class="field"><label>Kaldıraç (x)</label><input type="number" id="s_futures_leverage" step="1" min="1" max="125"></div>
+        <div class="field"><label>Varsayılan Stop %</label><input type="number" id="s_default_stop_yuzde" step="0.1" min="0.01" max="99"></div>
+        <div class="field"><label>Varsayılan TP (R)</label><input type="number" id="s_default_tp_r" step="0.1" min="0"></div>
       </div>
-
-      <div class="subhead">Slippage Koruması</div>
+      <div class="subhead">Slippage</div>
       <div class="formgrid">
-        <div class="field"><label>Kabul Eşiği %</label><div class="desc">Bu sapmaya kadar MARKET (varsayılan %0.1)</div>
-          <input type="number" id="s_slippage_accept_pct" step="0.1" min="0" max="5"></div>
-        <div class="field"><label>Maksimum %</label><div class="desc">Bu sapmanın üstünde işlemi atla</div>
-          <input type="number" id="s_slippage_max_pct" step="0.1" min="0" max="10"></div>
-        <div class="field"><label>Bekleme (sn)</label><div class="desc">Gir çizgisine dönmesi için bekle</div>
-          <input type="number" id="s_slippage_wait_seconds" step="1" min="0" max="60"></div>
-        <div class="field"><label>Min. Stop Mesafesi %</label><div class="desc">Stop girişe bu %'den yakınsa işlemi açma</div>
-          <input type="number" id="s_min_stop_mesafe_pct" step="0.1" min="0" max="10"></div>
+        <div class="field"><label>Kabul %</label><input type="number" id="s_slippage_accept_pct" step="0.1" min="0" max="5"></div>
+        <div class="field"><label>Maks %</label><input type="number" id="s_slippage_max_pct" step="0.1" min="0" max="10"></div>
+        <div class="field"><label>Bekleme sn</label><input type="number" id="s_slippage_wait_seconds" step="1" min="0" max="60"></div>
+        <div class="field"><label>Min stop %</label><input type="number" id="s_min_stop_mesafe_pct" step="0.1" min="0" max="10"></div>
       </div>
+      <div class="savebar"><button class="btn" id="saveBtn">💾 Kaydet</button><span class="savemsg" id="saveMsg"></span></div>
+    </div>
 
-      <div class="subhead">Güvenlik</div>
-      <div class="field"><label>Yönetim Token'ı</label>
-        <div class="desc">Yalnızca .env'de WEBHOOK_TOKEN tanımlıysa kaydetmek için gerekir</div>
-        <input type="password" id="s_token" placeholder="••••••••"></div>
-
-      <div class="savebar">
-        <button class="btn" id="saveBtn">💾 Kaydet</button>
-        <span class="savemsg" id="saveMsg"></span>
+    <div class="card broker-settings" id="settingsFund">
+      <h2><span class="broker-chip fund">FON</span> Ayarlar</h2>
+      <div class="hint">Breakout Prop · coin seçimi için <b>Coin Havuzu</b> sekmesi.</div>
+      <div class="subhead">Broker</div>
+      <div class="toggles"><label class="toggle"><input type="checkbox" id="s_fund_enabled"> Fon Broker Aktif</label></div>
+      <div class="hint" id="fundConnHint" style="margin:-.5rem 0 .5rem">—</div>
+      <div class="subhead">Kâr raporu başlangıcı</div>
+      <div class="field"><label>Bu tarihten sonraki işlemler</label>
+        <input type="date" id="s_fund_panel_since"></div>
+      <div class="subhead">Risk &amp; limit</div>
+      <div class="field"><label>Fon Risk (R)</label>
+        <div class="toggles" style="margin-bottom:.4rem">
+          <label class="toggle"><input type="radio" name="fund_risk_preset" value="0.5"> 0.5R</label>
+          <label class="toggle"><input type="radio" name="fund_risk_preset" value="0.7"> 0.7R</label>
+          <label class="toggle"><input type="radio" name="fund_risk_preset" value="1.0"> 1.0R</label>
+        </div>
+        <input type="number" id="s_fund_risk_r" step="0.1" min="0.5" max="2"></div>
+      <div class="formgrid">
+        <div class="field"><label>Fon bakiye (USD)</label><input type="number" id="s_fund_paper_balance_usdt" step="100" min="100"></div>
+        <div class="field"><label>Max pozisyon (USD)</label>
+          <input type="number" id="s_fund_max_notional_usdt" step="100" min="100">
+          <div class="desc">Notional tavanı — 1R risk hesabından sonra pozisyon büyüklüğü bu değeri aşmaz.</div></div>
+        <div class="field"><label>Max eşzamanlı işlem</label><input type="number" id="s_fund_max_open_positions" step="1" min="1" max="10" value="3"></div>
       </div>
+      <div class="subhead">Genel şalterler</div>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" id="s_trading_enabled_fund"> İşlem Açık</label>
+        <label class="toggle"><input type="checkbox" id="s_allow_long_fund"> LONG İzin</label>
+        <label class="toggle"><input type="checkbox" id="s_allow_short_fund"> SHORT İzin</label>
+        <label class="toggle"><input type="checkbox" id="s_alerts_enabled_fund"> Telegram Bildirim</label>
+      </div>
+      <div class="subhead">Bağlantı testi</div>
+      <div class="savebar"><button type="button" class="btn ghost" id="fundTestBtn">🧪 DOGE mini LIMIT</button><span class="savemsg" id="fundTestMsg"></span></div>
+      <div class="subhead">PC worker kuyruğu</div>
+      <div class="savebar"><button type="button" class="btn ghost sm" id="fundJobsRefresh">↻ Yenile</button><span class="savemsg" id="fundJobsMsg"></span></div>
+      <div class="tablewrap">
+        <table id="fundJobsTable">
+          <thead><tr><th>#</th><th>Durum</th><th>İş</th><th>Detay</th><th>Zaman</th><th></th></tr></thead>
+          <tbody><tr><td colspan="6" class="empty">yükleniyor…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="savebar"><button class="btn" id="saveBtnFund">💾 Kaydet</button><span class="savemsg" id="saveMsgFund"></span></div>
     </div>
   </section>
 
@@ -568,7 +720,6 @@ const BROKER_KEY = "panelBroker";
 let selectedBroker = null; // "binance" | "fund"
 let activePage = "genel";
 let historyPage = 1;
-const HISTORY_SINCE = "2026-07-02";
 const HISTORY_PER_PAGE = 50;
 
 function brokerLabel(b){ return b==="fund" ? "Fon (Breakout)" : "Binance"; }
@@ -596,6 +747,25 @@ function showBrokerPick(){
   $("mainApp").classList.remove("show");
   loadPickSummaries();
 }
+function updateBrokerNav(){
+  document.querySelectorAll("nav.tabs button.broker-only").forEach(btn=>{
+    const show = selectedBroker === "fund";
+    btn.classList.toggle("show", show);
+    if(!show && btn.dataset.page === activePage){
+      activePage = "genel";
+      document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
+      document.querySelectorAll(".page").forEach(x=>x.classList.remove("active"));
+      const t = document.querySelector('nav.tabs button[data-page="genel"]');
+      if(t) t.classList.add("active");
+      $("page-genel").classList.add("active");
+    }
+  });
+  const binCard = $("settingsBinance");
+  const fundCard = $("settingsFund");
+  if(binCard) binCard.classList.toggle("show", selectedBroker === "binance");
+  if(fundCard) fundCard.classList.toggle("show", selectedBroker === "fund");
+}
+
 function enterBroker(b){
   if(b!=="binance" && b!=="fund") return;
   selectedBroker = b;
@@ -604,6 +774,7 @@ function enterBroker(b){
   $("mainApp").classList.add("show");
   setChips(b);
   setFundStatusVisible(b==="fund");
+  updateBrokerNav();
   updateHistTableHead(b);
   // Genel sekmeye dön
   document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
@@ -660,6 +831,8 @@ function loadForPage(p){
   if(p==="genel"){ loadHealth(); loadSummary(); if(selectedBroker==="fund") loadFundStatus(); }
   else if(p==="canli") loadPositions();
   else if(p==="rapor") loadHistory();
+  else if(p==="istatistikler") loadAllBrokerStats();
+  else if(p==="fund-coinler") loadFundCoinPage();
   else if(p==="ayarlar") loadSettings();
   else if(p==="kullanicilar") loadUsers();
   else if(p==="changelog") loadChangelog();
@@ -837,7 +1010,8 @@ async function loadPositions(){
   let rows = (d.positions||[]).filter(p=>(p.broker||'binance')===selectedBroker);
   const liveN = (d.fund_live && d.fund_live.open_count) ? d.fund_live.open_count : 0;
   const liveItems = (d.fund_live && d.fund_live.positions) ? d.fund_live.positions : [];
-  if(selectedBroker==="fund" && liveItems.length && rows.length < liveItems.length){
+  const fundOn = d.brokers ? !!d.brokers.fund_enabled : true;
+  if(selectedBroker==="fund" && fundOn && liveItems.length && rows.length < liveItems.length){
     const st = await getJSON("/api/fund/status");
     if(st.ok && (st.open_positions||[]).length > rows.length){
       rows = (st.open_positions||[]).map(p=>({
@@ -902,30 +1076,40 @@ function fillPnlCard(s){
   $("rWinRate").textContent = fmt(s.win_rate,1)+"%";
 }
 
+function histColspan(){
+  return selectedBroker==="fund" ? 11 : 10;
+}
+
+function reasonBadge(t){
+  let rb='<span class="badge man">?</span>';
+  const rs=(t.reason||t.status||"").toUpperCase();
+  if(rs.includes("TP")) rb='<span class="badge tp">TP</span>';
+  else if(rs.includes("SL")) rb='<span class="badge sl">SL</span>';
+  else if(rs) rb=`<span class="badge man">${rs.replace('CLOSED_','')}</span>`;
+  return rb;
+}
+
 function renderHistRows(rows){
   return rows.map(t=>{
     const sideB=`<span class="badge ${t.side==='LONG'?'long':'short'}">${t.side}</span>`;
-    let rb='<span class="badge man">?</span>';
-    const rs=(t.reason||t.status||"").toUpperCase();
-    if(rs.includes("TP")) rb='<span class="badge tp">TP</span>';
-    else if(rs.includes("SL")) rb='<span class="badge sl">SL</span>';
-    else if(rs) rb=`<span class="badge man">${rs.replace('CLOSED_','')}</span>`;
     return `<tr><td><b>${t.symbol}</b></td><td>${sideB}</td><td>${fmt(t.entry,4)}</td>
       <td>${t.exit!=null?fmt(t.exit,4):'—'}</td><td>${fmt(t.qty,4)}</td>
       <td><span class="${pnlCls(t.pnl_quote)}">${usd(t.pnl_quote)}</span></td>
-      <td>${t.pnl_r!=null?fmt(t.pnl_r,2)+"R":'—'}</td><td>${rb}</td><td>${tstr(t.closed_at)}</td></tr>`;
+      <td>${t.pnl_r!=null?fmt(t.pnl_r,2)+"R":'—'}</td><td>${reasonBadge(t)}</td>
+      <td>${tstr(t.opened_at)}</td><td>${tstr(t.closed_at)}</td></tr>`;
   }).join("");
 }
 
 function symTicker(sym){ return (sym||"").replace(/USDT$/i,""); }
 
-function fundDateCell(iso){
+function fundDateCell(iso, utcToo){
   if(!iso) return "—";
   try{
     const d = new Date(iso);
     const date = d.toLocaleDateString("en-US",{timeZone:"Europe/Istanbul",month:"numeric",day:"numeric",year:"2-digit"});
     const time = d.toLocaleTimeString("en-US",{timeZone:"Europe/Istanbul",hour:"numeric",minute:"2-digit",hour12:true});
-    return `<div class="fund-dt"><div>${date}</div><div class="fund-dt-time">${time}</div></div>`;
+    const utc = utcToo ? `<div class="fund-dt-time">${tstr(iso)}</div>` : "";
+    return `<div class="fund-dt"><div>${date} TR</div><div class="fund-dt-time">${time}</div>${utc}</div>`;
   }catch{ return "—"; }
 }
 
@@ -938,20 +1122,23 @@ function renderFundHistRows(rows){
     const pct = t.pnl_pct;
     const pctStr = pct!=null ? `${pct>=0?"+":""}${fmt(pct,2)}%` : "";
     return `<tr>
-      <td>${fundDateCell(t.opened_at)}</td>
-      <td>${fundDateCell(t.closed_at)}</td>
+      <td>${fundDateCell(t.opened_at, true)}</td>
+      <td>${fundDateCell(t.closed_at, true)}</td>
       <td><span class="badge ${sideCls}">${sideTxt}</span></td>
       <td><span class="sym-ticker">${tk}</span></td>
       <td>${fmt(t.entry,4)} USD</td>
       <td>${fmt(t.qty,1)} ${tk}</td>
       <td>${t.exit!=null?fmt(t.exit,4)+" USD":"—"}</td>
       <td><div class="pnl-stack ${pnlCls(pnl)}"><span>${usd(pnl)}</span>${pctStr?`<span class="pnl-pct">${pctStr}</span>`:""}</div></td>
+      <td>${t.pnl_r!=null?fmt(t.pnl_r,2)+"R":"—"}</td>
+      <td>${reasonBadge(t)}</td>
       <td class="fund-ref">${t.ref||"—"}</td>
     </tr>`;
   }).join("");
 }
 
-const HIST_COLSPAN = 9;
+const HIST_COLSPAN_BINANCE = 10;
+const HIST_COLSPAN_FUND = 11;
 
 function updateHistTableHead(broker){
   const table = $("histTable");
@@ -960,40 +1147,42 @@ function updateHistTableHead(broker){
   if(broker==="fund"){
     table.classList.add("fund-hist");
     thead.innerHTML = `<th>Açılış</th><th>Kapanış</th><th>Yön</th><th>Sembol</th>
-      <th>Giriş</th><th>Miktar</th><th>Çıkış</th><th>PnL</th><th>Ref</th>`;
+      <th>Giriş</th><th>Miktar</th><th>Çıkış</th><th>PnL</th><th>R</th><th>Sonuç</th><th>Ref</th>`;
   } else {
     table.classList.remove("fund-hist");
     thead.innerHTML = `<th>Sembol</th><th>Yön</th><th>Giriş</th><th>Çıkış</th><th>Miktar</th>
-      <th>PnL</th><th>R</th><th>Sonuç</th><th>Kapanış</th>`;
+      <th>PnL</th><th>R</th><th>Sonuç</th><th>Açılış</th><th>Kapanış</th>`;
   }
 }
 
 async function loadHistory(){
   if(!selectedBroker) return;
   const url = `/api/history?broker=${selectedBroker}&page=${historyPage}`+
-    `&per_page=${HISTORY_PER_PAGE}&since=${HISTORY_SINCE}`;
+    `&per_page=${HISTORY_PER_PAGE}`;
   const d = await getJSON(url);
   fillPnlCard(d.ok ? d.summary : null);
   const cb = $("s_include_cancelled_in_pnl");
   if(cb && d.ok && d.include_cancelled!=null) cb.checked = !!d.include_cancelled;
-  const histHint = document.querySelector("#page-rapor .hint[style*='2 Temmuz']");
-  if(histHint){
-    if(selectedBroker==="fund" && d.fund_panel_since){
-      histHint.textContent = `${d.fund_panel_since} ve sonrası fon işlemleri · sayfa başına 50`;
-    } else {
-      histHint.textContent = "2 Temmuz 2026 ve sonrası · sayfa başına 50 işlem";
-    }
+  const histHint = $("histReportHint");
+  if(histHint && d.ok){
+    const ps = d.panel_since || d.fund_panel_since || d.binance_panel_since;
+    const bro = brokerLabel(selectedBroker);
+    histHint.textContent = ps
+      ? `${ps} ve sonrası ${bro} işlemleri · sayfa başına ${HISTORY_PER_PAGE}`
+      : `Tüm ${bro} işlemleri · sayfa başına ${HISTORY_PER_PAGE}`;
   }
   const tb=$("histTable").querySelector("tbody");
-  if(!d.ok){ tb.innerHTML=`<tr><td colspan="${HIST_COLSPAN}" class="empty">veri alınamadı</td></tr>`; return; }
+  const colspan = histColspan();
+  if(!d.ok){ tb.innerHTML=`<tr><td colspan="${colspan}" class="empty">veri alınamadı</td></tr>`; return; }
   const rows=d.trades||[];
   const render = selectedBroker==="fund" ? renderFundHistRows : renderHistRows;
-  const emptyMsg = selectedBroker==="fund"
-    ? "Bu dönemde kapalı fon işlemi yok"
-    : "2 Temmuz 2026 sonrası kapalı işlem yok";
+  const ps = d.panel_since || d.fund_panel_since || d.binance_panel_since;
+  const emptyMsg = ps
+    ? `${ps} sonrası kapalı ${brokerLabel(selectedBroker)} işlemi yok`
+    : `Kapalı ${brokerLabel(selectedBroker)} işlemi yok`;
   tb.innerHTML = rows.length
     ? render(rows)
-    : `<tr><td colspan="${HIST_COLSPAN}" class="empty">${emptyMsg}</td></tr>`;
+    : `<tr><td colspan="${colspan}" class="empty">${emptyMsg}</td></tr>`;
   const p=d.pagination||{};
   const totalPages=Math.max(1, Number(p.total_pages)||1);
   $("histPageInfo").textContent=`Sayfa ${historyPage} / ${totalPages} · ${Number(p.total)||0} işlem`;
@@ -1018,42 +1207,280 @@ if($("s_include_cancelled_in_pnl")){
   $("s_include_cancelled_in_pnl").addEventListener("change", saveCancelledToggle);
 }
 
+const STAT_PERIOD_KEYS = ["1","3","7","15","30"];
+let fundStatsCache = null;
+let binStatsCache = null;
+let fundStatsDays = 7;
+let binStatsDays = 7;
+
+function renderPeriodOverviewEl(el, periods, selectedDays, pillsSel, setDaysFn, rerenderFn){
+  if(!el || !periods) return;
+  el.innerHTML = STAT_PERIOD_KEYS.map(k=>{
+    const p = periods[k] || {};
+    const cls = Number(k)===selectedDays ? "period-mini active" : "period-mini";
+    const wr = p.decided ? `${p.win_rate}%` : "—";
+    return `<div class="${cls}" data-days="${k}">
+      <div class="pm-label">${k} gün</div>
+      <div class="pm-pnl ${pnlCls(p.net_pnl)}">${usd(p.net_pnl)}</div>
+      <div class="pm-meta">${p.total||0} işlem · WR ${wr}</div>
+    </div>`;
+  }).join("");
+  el.querySelectorAll(".period-mini").forEach(m=>{
+    m.addEventListener("click", ()=>{
+      const newDays = Number(m.dataset.days)||7;
+      setDaysFn(newDays);
+      document.querySelectorAll(pillsSel+" button").forEach(b=>{
+        b.classList.toggle("active", Number(b.dataset.days)===newDays);
+      });
+      rerenderFn();
+    });
+  });
+}
+
+function renderBrokerStatsDetail(d, days, ids){
+  if(!d || !d.ok) return;
+  const p = (d.periods||{})[String(days)] || {};
+  const pnlEl = $(ids.pnl);
+  if(pnlEl){
+    pnlEl.textContent = usd(p.net_pnl);
+    pnlEl.className = "val sm "+pnlCls(p.net_pnl);
+  }
+  if($(ids.winRate)) $(ids.winRate).textContent = p.decided ? (p.win_rate+"%") : "—";
+  if($(ids.total)) $(ids.total).textContent = p.total ?? "—";
+  if($(ids.tpSl)) $(ids.tpSl).innerHTML = `<span class="pos">${p.tp??0}</span> / <span class="neg">${p.sl??0}</span>`;
+  const tb = $(ids.table)?.querySelector("tbody");
+  const rows = p.by_symbol || [];
+  if(tb){
+    tb.innerHTML = rows.length ? rows.map(r=>`<tr>
+      <td>${symShort(r.symbol)}</td><td>${r.total}</td>
+      <td class="pos">${r.tp}</td><td class="neg">${r.sl}</td>
+      <td>${(r.tp+r.sl)?r.win_rate+"%":"—"}</td>
+      <td class="${pnlCls(r.pnl)}">${usd(r.pnl)}</td>
+    </tr>`).join("") : `<tr><td colspan="6" class="empty">${days} günde işlem yok</td></tr>`;
+  }
+  if(ids.meta && $(ids.meta)){
+    $(ids.meta).textContent = ids.metaText ? ids.metaText(d) : "—";
+  }
+}
+
+function bindPeriodPills(pillsSel, getDays, setDays, rerender){
+  document.querySelectorAll(pillsSel+" button").forEach(btn=>{
+    btn.addEventListener("click", ()=>{
+      setDays(Number(btn.dataset.days)||7);
+      document.querySelectorAll(pillsSel+" button").forEach(b=>b.classList.remove("active"));
+      btn.classList.add("active");
+      rerender();
+    });
+  });
+}
+
+function renderFundBreakoutDetail(){
+  renderPeriodOverviewEl(
+    $("fundPeriodOverview"), fundStatsCache?.periods, fundStatsDays,
+    "#fundPeriodPills",
+    (d)=>{ fundStatsDays=d; },
+    renderFundBreakoutDetail
+  );
+  document.querySelectorAll("#fundPeriodPills button").forEach(b=>{
+    b.classList.toggle("active", Number(b.dataset.days)===fundStatsDays);
+  });
+  renderBrokerStatsDetail(fundStatsCache, fundStatsDays, {
+    pnl:"fbPnl", winRate:"fbWinRate", total:"fbTotal", tpSl:"fbTpSl",
+    table:"fundBreakoutSymTable", meta:"fundStatsMeta",
+    metaText:(d)=>`Kaynak: ${d.trade_count||0} işlem (Tem: ${d.baseline_count||0} · Ağu SS: ${d.screenshot_count||0}) · ${d.updated_at||"—"}`,
+  });
+}
+
+async function loadFundBreakoutStats(){
+  const d = await getJSON("/api/fund/breakout-stats");
+  fundStatsCache = d;
+  if(!d.ok){
+    const tb = $("fundBreakoutSymTable")?.querySelector("tbody");
+    if(tb) tb.innerHTML = `<tr><td colspan="6" class="empty">${d.error||"veri alınamadı"}</td></tr>`;
+    return;
+  }
+  renderFundBreakoutDetail();
+}
+
+function renderBinanceStatsDetail(){
+  renderPeriodOverviewEl(
+    $("binPeriodOverview"), binStatsCache?.periods, binStatsDays,
+    "#binPeriodPills",
+    (d)=>{ binStatsDays=d; },
+    renderBinanceStatsDetail
+  );
+  document.querySelectorAll("#binPeriodPills button").forEach(b=>{
+    b.classList.toggle("active", Number(b.dataset.days)===binStatsDays);
+  });
+  renderBrokerStatsDetail(binStatsCache, binStatsDays, {
+    pnl:"binPnl", winRate:"binWinRate", total:"binTotal", tpSl:"binTpSl",
+    table:"binStatsSymTable", meta:"binStatsMeta",
+    metaText:(d)=>{
+      const ps = d.panel_since ? `panel since ${d.panel_since} · ` : "";
+      return `${ps}DB kaynak · kapalı işlem özeti`;
+    },
+  });
+  const hint = $("binStatsWatchHint");
+  if(hint && binStatsCache?.ok){
+    const watch = (binStatsCache.stats_watch_symbols||[]).map(symShort).join(", ") || "—";
+    hint.innerHTML = `Stats-only izleme: <b>${watch}</b>`;
+  }
+}
+
+async function loadBinanceStats(){
+  const d = await getJSON("/api/stats/periods?broker=binance");
+  binStatsCache = d;
+  if(!d.ok){
+    const tb = $("binStatsSymTable")?.querySelector("tbody");
+    if(tb) tb.innerHTML = `<tr><td colspan="6" class="empty">${d.error||"veri alınamadı"}</td></tr>`;
+    return;
+  }
+  renderBinanceStatsDetail();
+}
+
+function loadAllBrokerStats(){
+  loadFundBreakoutStats();
+  loadBinanceStats();
+}
+
+bindPeriodPills("#fundPeriodPills", ()=>fundStatsDays, (d)=>{ fundStatsDays=d; }, renderFundBreakoutDetail);
+bindPeriodPills("#binPeriodPills", ()=>binStatsDays, (d)=>{ binStatsDays=d; }, renderBinanceStatsDetail);
+if($("fundStatsRefresh")) $("fundStatsRefresh").addEventListener("click", loadFundBreakoutStats);
+if($("binStatsRefresh")) $("binStatsRefresh").addEventListener("click", loadBinanceStats);
+
 /* ── Ayarlar ─────────────────────────────────────────────────────────── */
 const BOOLS=["trading_enabled","allow_long","allow_short","alerts_enabled","ayni_yon_ekleme","binance_enabled","fund_enabled","include_cancelled_in_pnl"];
 const NUMS=["default_risk_yuzde","futures_leverage","default_stop_yuzde","default_tp_r",
             "slippage_accept_pct","slippage_max_pct","slippage_wait_seconds","min_stop_mesafe_pct",
-            "fund_risk_r","fund_paper_balance_usdt"];
-const FUND_SYMBOL_POOL=["DOGEUSDT","XRPUSDT","NEARUSDT","HBARUSDT","FILUSDT","CRVUSDT","ADAUSDT","AVAXUSDT","HYPEUSDT","LINKUSDT","INJUSDT","AAVEUSDT","FARTCOINUSDT","GRAMUSDT","TAOUSDT","ZECUSDT"];
-const FUND_SYMBOL_MAX=FUND_SYMBOL_POOL.length;
+            "fund_risk_r","fund_paper_balance_usdt","fund_max_notional_usdt","fund_max_open_positions"];
+const DATES=["fund_panel_since","binance_panel_since"];
+const FUND_BOOLS_FUND=["trading_enabled","allow_long","allow_short","alerts_enabled"];
+let fundSymbolPool = [];
 
-function ensureFundSymbolToggles(){
-  const box=$("fundSymbolToggles");
-  if(!box || box.dataset.ready) return;
-  box.innerHTML = FUND_SYMBOL_POOL.map(sym=>{
-    const short = sym.replace("USDT","");
-    return `<label class="toggle"><input type="checkbox" class="fund-sym" value="${sym}"> ${short}</label>`;
+function symShort(sym){ return String(sym||"").replace(/USDT$/,""); }
+
+function buildFundCoinGrid(selectedList){
+  const grid = $("fundCoinGrid");
+  if(!grid) return;
+  const sel = new Set((selectedList||[]).map(s=>String(s).toUpperCase()));
+  grid.innerHTML = fundSymbolPool.map(sym=>{
+    const short = symShort(sym);
+    const on = sel.has(sym) ? " on" : "";
+    return `<div class="coin-chip${on}" data-sym="${sym}" role="button" tabindex="0">
+      <span class="sym">${short}</span><span class="pair">USD</span></div>`;
   }).join("");
-  box.dataset.ready="1";
-  // Coin seçimi limitini panelde kaldırıyoruz; limit (max açık/pending pozisyon) backend'de.
+  grid.querySelectorAll(".coin-chip").forEach(chip=>{
+    chip.addEventListener("click", ()=>{
+      chip.classList.toggle("on");
+      updateFundCoinStats();
+    });
+  });
+  updateFundCoinStats();
 }
+
 function readFundSymbols(){
-  return [...document.querySelectorAll(".fund-sym:checked")].map(x=>x.value);
+  return [...document.querySelectorAll("#fundCoinGrid .coin-chip.on")].map(el=>el.dataset.sym);
 }
+
 function writeFundSymbols(list){
-  ensureFundSymbolToggles();
-  const set=new Set((list||[]).map(s=>String(s).toUpperCase().replace(/\\.P$/,"")));
-  document.querySelectorAll(".fund-sym").forEach(cb=>{ cb.checked = set.has(cb.value); });
+  const sel = new Set((list||[]).map(s=>String(s).toUpperCase()));
+  document.querySelectorAll("#fundCoinGrid .coin-chip").forEach(chip=>{
+    chip.classList.toggle("on", sel.has(chip.dataset.sym));
+  });
+  updateFundCoinStats();
 }
+
+function updateFundCoinStats(){
+  const el = $("fundCoinStats");
+  if(!el) return;
+  const n = readFundSymbols().length;
+  const tot = fundSymbolPool.length;
+  el.textContent = `${n} / ${tot} seçili`;
+}
+
+function filterFundCoinGrid(q){
+  const needle = (q||"").trim().toUpperCase();
+  document.querySelectorAll("#fundCoinGrid .coin-chip").forEach(chip=>{
+    const sym = chip.dataset.sym || "";
+    const show = !needle || sym.includes(needle) || symShort(sym).includes(needle);
+    chip.classList.toggle("hidden", !show);
+  });
+}
+
+async function loadFundCoinPage(){
+  const d = await getJSON("/api/settings");
+  if(d.ok && d.fund_symbol_pool && d.fund_symbol_pool.length){
+    fundSymbolPool = d.fund_symbol_pool;
+  } else if(d.ok && d.connection && d.connection.fund_symbol_pool){
+    fundSymbolPool = d.connection.fund_symbol_pool;
+  }
+  if(!fundSymbolPool.length){
+    fundSymbolPool = ["DOGEUSDT","XRPUSDT","LINKUSDT","SOLUSDT","HYPEUSDT"];
+  }
+  const syms = (d.ok && d.settings && d.settings.fund_symbols) ? d.settings.fund_symbols : ["DOGEUSDT","XRPUSDT"];
+  if(!$("fundCoinGrid").dataset.ready){
+    buildFundCoinGrid(syms);
+    $("fundCoinGrid").dataset.ready = "1";
+    const search = $("fundCoinSearch");
+    if(search) search.oninput = ()=>filterFundCoinGrid(search.value);
+    const allBtn = $("fundCoinSelectAll");
+    if(allBtn) allBtn.onclick = ()=>{
+      document.querySelectorAll("#fundCoinGrid .coin-chip:not(.hidden)").forEach(c=>c.classList.add("on"));
+      updateFundCoinStats();
+    };
+    const clrBtn = $("fundCoinClearAll");
+    if(clrBtn) clrBtn.onclick = ()=>{
+      document.querySelectorAll("#fundCoinGrid .coin-chip").forEach(c=>c.classList.remove("on"));
+      updateFundCoinStats();
+    };
+  } else {
+    writeFundSymbols(syms);
+  }
+}
+
+async function postSettings(body){
+  const r = await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  return {r, d: await r.json()};
+}
+
+async function saveCoinsOnly(){
+  const syms = readFundSymbols();
+  if(!syms.length){ alert("En az 1 coin seç."); return; }
+  const msg=$("saveCoinsMsg"); msg.textContent="kaydediliyor…"; msg.className="savemsg";
+  $("saveCoinsBtn").disabled=true;
+  try{
+    const {r,d} = await postSettings({fund_symbols: syms});
+    if(d.ok){ msg.textContent="✓ coinler kaydedildi"; msg.className="savemsg pos"; }
+    else { msg.textContent="✗ "+(d.error||r.status); msg.className="savemsg neg"; }
+  }catch(e){ msg.textContent="✗ "+e; msg.className="savemsg neg"; }
+  $("saveCoinsBtn").disabled=false;
+  setTimeout(()=>{msg.textContent="";},4000);
+}
+if($("saveCoinsBtn")) $("saveCoinsBtn").addEventListener("click", saveCoinsOnly);
 
 async function loadSettings(){
-  ensureFundSymbolToggles();
   const d=await getJSON("/api/settings");
   if(!d.ok||!d.settings) return;
   const s=d.settings;
-  BOOLS.forEach(k=>{ if($("s_"+k)) $("s_"+k).checked=!!s[k]; });
+  if(d.fund_symbol_pool && d.fund_symbol_pool.length) fundSymbolPool = d.fund_symbol_pool;
+
+  ["binance_enabled","fund_enabled"].forEach(k=>{
+    if($("s_"+k)) $("s_"+k).checked = !!s[k];
+  });
+  if($("s_include_cancelled_in_pnl")) $("s_include_cancelled_in_pnl").checked = !!s.include_cancelled_in_pnl;
+
   NUMS.forEach(k=>{ if($("s_"+k) && s[k]!=null) $("s_"+k).value=s[k]; });
-  writeFundSymbols(s.fund_symbols || ["DOGEUSDT","XRPUSDT"]);
-  // Fon R preset radyoları
+  DATES.forEach(k=>{ if($("s_"+k)) $("s_"+k).value=s[k]||""; });
+  if($("s_stats_watch_symbols")){
+    $("s_stats_watch_symbols").value = (s.stats_watch_symbols||[]).join(", ");
+  }
+
+  ["trading_enabled","allow_long","allow_short","alerts_enabled","ayni_yon_ekleme"].forEach(k=>{
+    if($("s_"+k)) $("s_"+k).checked = !!s[k];
+    const ff = $("s_"+k+"_fund");
+    if(ff) ff.checked = !!s[k];
+  });
+
   const fr = Number(s.fund_risk_r);
   document.querySelectorAll('input[name="fund_risk_preset"]').forEach(r=>{
     r.checked = Math.abs(Number(r.value) - fr) < 0.05;
@@ -1067,68 +1494,106 @@ async function loadSettings(){
       });
     };
   }
-  const hint=$("brokerConnHint");
-  if(hint && d.connection){
+
+  if(d.connection){
     const c=d.connection;
-    const envOn=!!c.enable_binance;
-    const keys=!!c.has_api_keys;
-    const panelOn=!!s.binance_enabled;
-    if(!envOn){
-      hint.innerHTML='<span class="neg">Binance bağlantısı kapalı</span> — .env içinde <code>ENABLE_BINANCE=true</code> + API anahtarları gerekir.';
-    }else if(!keys){
-      hint.innerHTML='<span class="neg">API anahtarları eksik</span>.';
-    }else if(!panelOn){
-      hint.innerHTML='<span class="pos">Bağlantı hazır</span> — panelde "Binance Aktif" kapalı.';
-    }else{
-      hint.innerHTML='<span class="pos">Binance hazır</span>.';
+    const bHint=$("binanceConnHint");
+    if(bHint){
+      const envOn=!!c.enable_binance, keys=!!c.has_api_keys, panelOn=!!s.binance_enabled;
+      if(!envOn) bHint.innerHTML='<span class="neg">.env ENABLE_BINANCE=false</span>';
+      else if(!keys) bHint.innerHTML='<span class="neg">API anahtarları eksik</span>';
+      else if(!panelOn) bHint.innerHTML='<span class="pos">Hazır</span> — şalter kapalı';
+      else bHint.innerHTML='<span class="pos">Binance hazır</span>';
+      const ngrok = c.ngrok_inspector_url;
+      if(ngrok) bHint.innerHTML += `<br>Webhook log: <a href="${ngrok}" target="_blank" rel="noopener">${ngrok}</a>`;
     }
-    const bm = c.breakout_mode || 'paper';
-    const sess = c.breakout_session || {};
-    const fundOn = !!s.fund_enabled;
-    let fundLine = `<br><b>Fon/Breakout:</b> mod=<code>${bm}</code>`;
-    if(!fundOn) fundLine += ' — panel şalteri kapalı.';
-    else if(bm==='paper') fundLine += ' — <span class="pos">paper</span> (simülasyon).';
-    else if(bm==='remote') {
-      fundLine += ' — <span class="pos">remote = PC worker</span>';
-      const pend = c.fund_remote_pending||0;
-      fundLine += ` · kuyruk=<b>${pend}</b>`;
-      if(!c.fund_worker_token_configured) fundLine += ' · <span class="neg">FUND_WORKER_TOKEN yok</span>';
+    const fHint=$("fundConnHint");
+    if(fHint){
+      const bm = c.breakout_mode || 'paper';
+      const sess = c.breakout_session || {};
+      let html = `Mod <code>${bm}</code>`;
+      if(bm==='remote') html += ` · kuyruk <b>${c.fund_remote_pending||0}</b>`;
+      html += sess.ok ? ' · <span class="pos">oturum OK</span>' : ` · <span class="neg">oturum: ${sess.state||"?"}</span>`;
+      const fs = (s.fund_symbols||[]).length;
+      html += `<br><b>${fs}</b> coin seçili — <b>Coin Havuzu</b> sekmesinden düzenle`;
+      fHint.innerHTML = html;
     }
-    else fundLine += ' — <span class="pos">live = Playwright Terminal</span>.';
-    if(c.breakout_proxy_configured) fundLine += ' · proxy=<span class="pos">açık</span>';
-    else if(bm==='live') fundLine += ' · proxy=<span class="neg">yok</span> (Cloudflare riski)';
-    if(sess.state || sess.ok!=null){
-      fundLine += sess.ok
-        ? ' · <span class="pos">oturum açık</span>'
-        : ` · <span class="neg">oturum: ${sess.state||"kapalı"}</span>`;
-    }
-    const fs = (s.fund_symbols||[]).join(", ") || "—";
-    fundLine += `<br><b>Fon coinleri:</b> <code>${fs}</code>`;
-    hint.innerHTML += fundLine;
   }
-  loadFundJobs();
+  updateBrokerNav();
+  if(selectedBroker==="fund") loadFundJobs();
 }
-async function saveSettings(){
+
+function collectBinanceSettingsBody(){
   const body={};
-  BOOLS.forEach(k=>{ if($("s_"+k)) body[k]=$("s_"+k).checked; });
-  NUMS.forEach(k=>{ if($("s_"+k) && $("s_"+k).value!=="") body[k]=Number($("s_"+k).value); });
+  if($("s_binance_enabled")) body.binance_enabled=$("s_binance_enabled").checked;
+  ["trading_enabled","allow_long","allow_short","alerts_enabled","ayni_yon_ekleme"].forEach(k=>{
+    if($("s_"+k)) body[k]=$("s_"+k).checked;
+  });
+  ["default_risk_yuzde","futures_leverage","default_stop_yuzde","default_tp_r",
+   "slippage_accept_pct","slippage_max_pct","slippage_wait_seconds","min_stop_mesafe_pct"].forEach(k=>{
+    if($("s_"+k) && $("s_"+k).value!=="") body[k]=Number($("s_"+k).value);
+  });
+  if($("s_binance_panel_since")) body.binance_panel_since=$("s_binance_panel_since").value.trim();
+  if($("s_stats_watch_symbols")){
+    const raw = $("s_stats_watch_symbols").value.trim();
+    body.stats_watch_symbols = raw ? raw.split(/[,;\s]+/).map(x=>x.trim()).filter(Boolean) : [];
+  }
+  return body;
+}
+
+function collectFundSettingsBody(){
+  const body={};
+  if($("s_fund_enabled")) body.fund_enabled=$("s_fund_enabled").checked;
+  FUND_BOOLS_FUND.forEach(k=>{
+    const el=$("s_"+k+"_fund");
+    if(el) body[k]=el.checked;
+  });
+  ["fund_risk_r","fund_paper_balance_usdt","fund_max_notional_usdt","fund_max_open_positions"].forEach(k=>{
+    if($("s_"+k) && $("s_"+k).value!=="") body[k]=Number($("s_"+k).value);
+  });
+  if($("s_fund_panel_since")) body.fund_panel_since=$("s_fund_panel_since").value.trim();
   const syms=readFundSymbols();
   if(syms.length) body.fund_symbols=syms;
-  else { alert("Fon için en az 1 coin seçin."); return; }
-  const tok=$("s_token").value.trim(); if(tok) body.token=tok;
-  const msg=$("saveMsg"); msg.textContent="kaydediliyor…"; msg.className="savemsg";
-  $("saveBtn").disabled=true;
+  return body;
+}
+
+async function saveSettingsGeneric(btnId, msgId, body){
+  const msg=$(msgId); msg.textContent="kaydediliyor…"; msg.className="savemsg";
+  if(btnId && $(btnId)) $(btnId).disabled=true;
   try{
-    const r=await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-    const d=await r.json();
-    if(r.status===401){ msg.textContent="✗ token gerekli/yanlış"; msg.className="savemsg neg"; }
-    else if(d.ok){ msg.textContent="✓ kaydedildi"; msg.className="savemsg pos"; loadSettings(); }
-    else { msg.textContent="✗ "+(d.error||"hata"); msg.className="savemsg neg"; }
+    const {r,d} = await postSettings(body);
+    if(r.status===401){ msg.textContent="✗ oturum gerekli"; msg.className="savemsg neg"; }
+    else if(d.ok){
+      msg.textContent="✓ kaydedildi"; msg.className="savemsg pos";
+      loadSettings();
+      if(activePage==="rapor") loadHistory();
+      if(activePage==="istatistikler") loadAllBrokerStats();
+      if(activePage==="genel") loadSummary();
+    } else { msg.textContent="✗ "+(d.error||"hata"); msg.className="savemsg neg"; }
   }catch(e){ msg.textContent="✗ "+e; msg.className="savemsg neg"; }
-  $("saveBtn").disabled=false;
+  if(btnId && $(btnId)) $(btnId).disabled=false;
   setTimeout(()=>{msg.textContent="";},4000);
 }
-$("saveBtn").addEventListener("click", saveSettings);
+
+async function saveSettings(){
+  await saveSettingsGeneric("saveBtn","saveMsg", collectBinanceSettingsBody());
+}
+async function saveFundSettings(){
+  const body = collectFundSettingsBody();
+  const syms = body.fund_symbols;
+  if(!syms || !syms.length){
+    const cur = await getJSON("/api/settings");
+    if(cur.ok && cur.settings && (cur.settings.fund_symbols||[]).length){
+      body.fund_symbols = cur.settings.fund_symbols;
+    } else {
+      alert("Önce Coin Havuzu sekmesinden en az 1 coin seç.");
+      return;
+    }
+  }
+  await saveSettingsGeneric("saveBtnFund","saveMsgFund", body);
+}
+if($("saveBtn")) $("saveBtn").addEventListener("click", saveSettings);
+if($("saveBtnFund")) $("saveBtnFund").addEventListener("click", saveFundSettings);
 
 async function runFundTest(){
   const btn=$("fundTestBtn"), msg=$("fundTestMsg");
@@ -1305,6 +1770,7 @@ async function guardAuth(){
     showBrokerPick();
   }
 })();
+
 setInterval(()=>{
   if(!selectedBroker){ loadPickSummaries(); return; }
   if(activePage==="canli") loadPositions();

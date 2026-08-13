@@ -2,6 +2,93 @@
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+_FUND_MAJOR_SYMBOLS = frozenset({"BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"})
+
+# Makul fund pozisyon tavanı (USDT notional) — panel max'ının üstü sync reddedilir.
+_DEFAULT_MAX_NOTIONAL_USDT = 10_000.0
+# Telegram / DB için üst R sınırı (gerçek işlemler genelde < 5R).
+MAX_PLAUSIBLE_FUND_PNL_R = 25.0
+
+
+def valid_fund_entry_price(symbol: str, entry: float | None) -> bool:
+    """Canlı sync giriş fiyatı — size_usd yanlış parse edilirse reddet."""
+    if entry is None or entry <= 0:
+        return False
+    sym = str(symbol or "").upper()
+    # Altcoinde 500+ genelde size_usd yanlış parse (ör. ADA 605); HYPE ~55 geçer.
+    if sym not in _FUND_MAJOR_SYMBOLS and entry > 500:
+        return False
+    return True
+
+
+def sanitize_fund_live_qty(
+    symbol: str,
+    *,
+    entry: float | None,
+    qty: float | None,
+    size_usd: float | None,
+    max_notional_usdt: float = _DEFAULT_MAX_NOTIONAL_USDT,
+) -> tuple[float | None, float | None]:
+    """
+    Breakout DOM parse → güvenli (entry, qty).
+
+    Cüzdan bakiyesi size_usd sanılırsa notional tavanı reddeder.
+    """
+    if entry is None:
+        return None, None
+    try:
+        en = float(entry)
+    except (TypeError, ValueError):
+        return None, None
+    if not valid_fund_entry_price(symbol, en):
+        return None, None
+
+    cap = max(100.0, float(max_notional_usdt))
+    q: float | None = None
+    if qty is not None:
+        try:
+            q = float(qty)
+        except (TypeError, ValueError):
+            q = None
+    if (q is None or q <= 0) and size_usd is not None:
+        try:
+            su = float(size_usd)
+            if 0 < su <= cap and en > 0:
+                q = su / en
+        except (TypeError, ValueError, ZeroDivisionError):
+            q = None
+
+    if q is None or q <= 0:
+        return en, None
+
+    notional = en * q
+    if notional > cap:
+        logger.warning(
+            "fund live sync reddedildi %s entry=%s qty=%s notional=%.2f > cap=%.2f",
+            symbol, en, q, notional, cap,
+        )
+        return None, None
+    return en, q
+
+
+def is_plausible_fund_pnl(
+    pnl_quote: float | None,
+    pnl_r: float | None,
+    *,
+    max_notional_usdt: float = _DEFAULT_MAX_NOTIONAL_USDT,
+) -> bool:
+    """Saçma Telegram/DB kapanışlarını filtrele."""
+    cap = max(100.0, float(max_notional_usdt)) * 3.0
+    if pnl_quote is not None and abs(float(pnl_quote)) > cap:
+        return False
+    if pnl_r is not None and abs(float(pnl_r)) > MAX_PLAUSIBLE_FUND_PNL_R:
+        return False
+    return True
+
 
 def fund_effective_stop_tp(
     entry: float | None,
@@ -9,9 +96,9 @@ def fund_effective_stop_tp(
     stop: float | None,
     tp: float | None,
     *,
-    pct: float = 1.0,
+    pct: float = 1.2,
 ) -> tuple[float | None, float | None]:
-    """DB'de stop/tp yoksa girişten ±pct% türet (panel + tracker ile aynı)."""
+    """DB'de stop/tp yoksa girişten ±pct% türet (panel fallback; webhook tercih edilir)."""
     if entry is None:
         return stop, tp
     if stop is not None and tp is not None:

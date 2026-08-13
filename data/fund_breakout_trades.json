@@ -1,0 +1,450 @@
+{
+  "version": 1,
+  "updated_at": "2026-08-08",
+  "note": "Breakout doğrulanmış işlem kaynağı. baseline donmuş; yeni kapalı işlemler screenshot bloğuna eklenir.",
+  "sources": {
+    "baseline": {
+      "label": "Doğrulanmış geçmiş (20–25 Tem 2026)",
+      "verified": true,
+      "trades": [
+        {
+          "ref": "XT26K4E",
+          "opened_tr": "2026-07-25T03:08:00+03:00",
+          "closed_tr": "2026-07-25T08:44:00+03:00",
+          "side": "SHORT",
+          "ticker": "NEAR",
+          "entry": 1.808,
+          "qty": 2479.3,
+          "exit": 1.8,
+          "net_pnl": 16.25
+        },
+        {
+          "ref": "XTHRVYF",
+          "opened_tr": "2026-07-25T03:05:00+03:00",
+          "closed_tr": "2026-07-25T06:50:00+03:00",
+          "side": "SHORT",
+          "ticker": "FARTCOIN",
+          "entry": 0.1251,
+          "qty": 38191.0,
+          "exit": 0.1236,
+          "net_pnl": 53.48
+        },
+        {
+          "ref": "XT4WFEL",
+          "opened_tr": "2026-07-24T18:45:00+03:00",
+          "closed_tr": "2026-07-24T20:10:00+03:00",
+          "side": "SHORT",
+          "ticker": "INJ",
+          "entry": 5.23,
+          "qty": 812.9,
+          "exit": 5.15,
+          "net_pnl": 60.87
+        },
+        {
+          "ref": "XTXYX6C",
+          "opened_tr": "2026-07-24T09:31:00+03:00",
+          "closed_tr": "2026-07-24T10:21:00+03:00",
+          "side": "LONG",
+          "ticker": "INJ",
+          "entry": 5.376,
+          "qty": 809.8,
+          "exit": 5.432,
+          "net_pnl": 41.87
+        },
+        {
+          "ref": "XTWZ6QL",
+          "opened_tr": "2026-07-24T07:02:00+03:00",
+          "closed_tr": "2026-07-24T16:05:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.1096,
+          "qty": 3990.0,
+          "exit": 1.0963,
+          "net_pnl": -56.59
+        },
+        {
+          "ref": "XTXAF6A",
+          "opened_tr": "2026-07-24T07:01:00+03:00",
+          "closed_tr": "2026-07-24T10:11:00+03:00",
+          "side": "SHORT",
+          "ticker": "LINK",
+          "entry": 8.447,
+          "qty": 520.6,
+          "exit": 8.547,
+          "net_pnl": -55.6
+        },
+        {
+          "ref": "XTDGEXR",
+          "opened_tr": "2026-07-24T06:59:00+03:00",
+          "closed_tr": "2026-07-24T07:23:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 58.16,
+          "qty": 78.4,
+          "exit": 58.51,
+          "net_pnl": -30.91
+        },
+        {
+          "ref": "XTXE35G",
+          "opened_tr": "2026-07-23T17:11:00+03:00",
+          "closed_tr": "2026-07-23T19:32:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 59.34,
+          "qty": 71.3,
+          "exit": 58.63,
+          "net_pnl": 47.59
+        },
+        {
+          "ref": "XT6D6OE",
+          "opened_tr": "2026-07-23T11:17:00+03:00",
+          "closed_tr": "2026-07-23T13:56:00+03:00",
+          "side": "SHORT",
+          "ticker": "NEAR",
+          "entry": 1.868,
+          "qty": 2485.4,
+          "exit": 1.89,
+          "net_pnl": -58.42
+        },
+        {
+          "ref": "XTS5KPA",
+          "opened_tr": "2026-07-23T09:33:00+03:00",
+          "closed_tr": "2026-07-23T10:37:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 59.08,
+          "qty": 78.1,
+          "exit": 58.5,
+          "net_pnl": 41.86
+        },
+        {
+          "ref": "XTM7XK5",
+          "opened_tr": "2026-07-23T09:29:00+03:00",
+          "closed_tr": "2026-07-23T09:30:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 59.07,
+          "qty": 78.1,
+          "exit": 59.01,
+          "net_pnl": 0.98
+        },
+        {
+          "ref": "XTSVH3N",
+          "opened_tr": "2026-07-23T00:50:00+03:00",
+          "closed_tr": "2026-07-23T04:59:00+03:00",
+          "side": "SHORT",
+          "ticker": "INJ",
+          "entry": 5.183,
+          "qty": 882.0,
+          "exit": 5.122,
+          "net_pnl": 49.8
+        },
+        {
+          "ref": "XTZSNNE",
+          "opened_tr": "2026-07-23T00:17:00+03:00",
+          "closed_tr": "2026-07-23T15:34:00+03:00",
+          "side": "SHORT",
+          "ticker": "XRP",
+          "entry": 1.1391,
+          "qty": 3720.0,
+          "exit": 1.1255,
+          "net_pnl": 47.22
+        },
+        {
+          "ref": "XTIQPJQ",
+          "opened_tr": "2026-07-22T21:37:00+03:00",
+          "closed_tr": "2026-07-22T23:06:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.1389,
+          "qty": 4250.0,
+          "exit": 1.1341,
+          "net_pnl": -23.86
+        },
+        {
+          "ref": "XT4FJZY",
+          "opened_tr": "2026-07-22T21:27:00+03:00",
+          "closed_tr": "2026-07-22T21:28:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.1437,
+          "qty": 3402.0,
+          "exit": 1.1431,
+          "net_pnl": -5.16
+        },
+        {
+          "ref": "XTHGHD5",
+          "opened_tr": "2026-07-22T14:12:00+03:00",
+          "closed_tr": "2026-07-22T18:57:00+03:00",
+          "side": "LONG",
+          "ticker": "HYPE",
+          "entry": 58.81,
+          "qty": 72.0,
+          "exit": 58.1,
+          "net_pnl": -54.8
+        },
+        {
+          "ref": "XTM6E3W",
+          "opened_tr": "2026-07-22T12:04:00+03:00",
+          "closed_tr": "2026-07-22T17:05:00+03:00",
+          "side": "SHORT",
+          "ticker": "LINK",
+          "entry": 8.622,
+          "qty": 491.5,
+          "exit": 8.726,
+          "net_pnl": -54.53
+        },
+        {
+          "ref": "XTW47WG",
+          "opened_tr": "2026-07-22T11:51:00+03:00",
+          "closed_tr": "2026-07-22T17:05:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.1338,
+          "qty": 3737.0,
+          "exit": 1.1474,
+          "net_pnl": 47.41
+        },
+        {
+          "ref": "XTHMMRS",
+          "opened_tr": "2026-07-21T23:36:00+03:00",
+          "closed_tr": "2026-07-22T07:20:00+03:00",
+          "side": "SHORT",
+          "ticker": "LINK",
+          "entry": 8.63,
+          "qty": 491.0,
+          "exit": 8.734,
+          "net_pnl": -54.48
+        },
+        {
+          "ref": "XTP4Q6Z",
+          "opened_tr": "2026-07-21T22:56:00+03:00",
+          "closed_tr": "2026-07-22T01:01:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.1551,
+          "qty": 3666.0,
+          "exit": 1.141,
+          "net_pnl": -54.94
+        },
+        {
+          "ref": "XTVPBIC",
+          "opened_tr": "2026-07-21T11:55:00+03:00",
+          "closed_tr": "2026-07-21T20:46:00+03:00",
+          "side": "LONG",
+          "ticker": "LINK",
+          "entry": 8.707,
+          "qty": 486.6,
+          "exit": 8.602,
+          "net_pnl": -54.47
+        },
+        {
+          "ref": "XTDH3ZX",
+          "opened_tr": "2026-07-21T01:00:00+03:00",
+          "closed_tr": "2026-07-21T07:43:00+03:00",
+          "side": "LONG",
+          "ticker": "XRP",
+          "entry": 1.112,
+          "qty": 3809.0,
+          "exit": 1.1244,
+          "net_pnl": 43.82
+        },
+        {
+          "ref": "XTL5L6Z",
+          "opened_tr": "2026-07-20T16:28:00+03:00",
+          "closed_tr": "2026-07-20T18:46:00+03:00",
+          "side": "SHORT",
+          "ticker": "DOGE",
+          "entry": 0.07242,
+          "qty": 58502.0,
+          "exit": 0.07329,
+          "net_pnl": -54.31
+        },
+        {
+          "ref": "XTFUTRY",
+          "opened_tr": "2026-07-20T16:25:00+03:00",
+          "closed_tr": "2026-07-20T18:43:00+03:00",
+          "side": "LONG",
+          "ticker": "HYPE",
+          "entry": 60.94,
+          "qty": 69.5,
+          "exit": 61.67,
+          "net_pnl": 47.3
+        },
+        {
+          "ref": "XTVNP7I",
+          "opened_tr": "2026-07-20T13:20:00+03:00",
+          "closed_tr": "2026-07-20T14:34:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 60.78,
+          "qty": 71.5,
+          "exit": 61.1,
+          "net_pnl": -25.83
+        }
+      ]
+    },
+    "screenshot_20260808": {
+      "label": "Breakout kapalı pozisyonlar (4–8 Ağu 2026 SS)",
+      "verified": true,
+      "trades": [
+        {
+          "ref": "XT258VR",
+          "opened_tr": "2026-08-08T04:08:00+03:00",
+          "closed_tr": "2026-08-08T12:27:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 54.121,
+          "qty": 109.6,
+          "exit": 54.759,
+          "net_pnl": -74.75,
+          "fees": 4.77
+        },
+        {
+          "ref": "XT2NU77",
+          "opened_tr": "2026-08-07T23:23:00+03:00",
+          "closed_tr": "2026-08-08T02:30:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 54.566,
+          "qty": 108.7,
+          "exit": 53.917,
+          "net_pnl": 65.8,
+          "fees": 4.71
+        },
+        {
+          "ref": "XTRNYUC",
+          "opened_tr": "2026-08-07T15:11:00+03:00",
+          "closed_tr": "2026-08-07T16:00:00+03:00",
+          "side": "SHORT",
+          "ticker": "FARTCOIN",
+          "entry": 0.1296,
+          "qty": 45773,
+          "exit": 0.128,
+          "net_pnl": 67.51,
+          "fees": 4.71
+        },
+        {
+          "ref": "XTVZPV6",
+          "opened_tr": "2026-08-07T13:31:00+03:00",
+          "closed_tr": "2026-08-07T15:39:00+03:00",
+          "side": "SHORT",
+          "ticker": "JTO",
+          "entry": 0.4979,
+          "qty": 11920.5,
+          "exit": 0.49163,
+          "net_pnl": 70.01,
+          "fees": 4.71
+        },
+        {
+          "ref": "XTDES5K",
+          "opened_tr": "2026-08-07T08:01:00+03:00",
+          "closed_tr": "2026-08-07T09:40:00+03:00",
+          "side": "SHORT",
+          "ticker": "JTO",
+          "entry": 0.48521,
+          "qty": 12227.4,
+          "exit": 0.49126,
+          "net_pnl": -78.75,
+          "fees": 4.77
+        },
+        {
+          "ref": "XT44XDE",
+          "opened_tr": "2026-08-06T19:19:00+03:00",
+          "closed_tr": "2026-08-06T19:59:00+03:00",
+          "side": "SHORT",
+          "ticker": "HYPE",
+          "entry": 55.636,
+          "qty": 106.6,
+          "exit": 56.288,
+          "net_pnl": -74.31,
+          "fees": 4.77
+        },
+        {
+          "ref": "XTLSSPR",
+          "opened_tr": "2026-08-06T15:22:00+03:00",
+          "closed_tr": "2026-08-06T18:30:00+03:00",
+          "side": "SHORT",
+          "ticker": "FARTCOIN",
+          "entry": 0.1304,
+          "qty": 45492,
+          "exit": 0.1319,
+          "net_pnl": -74.28,
+          "fees": 4.77
+        },
+        {
+          "ref": "XTD2RNT",
+          "opened_tr": "2026-08-06T03:01:00+03:00",
+          "closed_tr": "2026-08-06T05:24:00+03:00",
+          "side": "LONG",
+          "ticker": "HYPE",
+          "entry": 56.941,
+          "qty": 104.1,
+          "exit": 56.261,
+          "net_pnl": -75.42,
+          "fees": 4.71
+        },
+        {
+          "ref": "XTJEGLL",
+          "opened_tr": "2026-08-05T08:25:00+03:00",
+          "closed_tr": "2026-08-06T05:19:00+03:00",
+          "side": "SHORT",
+          "ticker": "HBAR",
+          "entry": 0.06929,
+          "qty": 85603,
+          "exit": 0.0685,
+          "net_pnl": 62.66,
+          "fees": 4.71
+        },
+        {
+          "ref": "XT52HKP",
+          "opened_tr": "2026-08-05T02:21:00+03:00",
+          "closed_tr": "2026-08-05T02:30:00+03:00",
+          "side": "LONG",
+          "ticker": "FARTCOIN",
+          "entry": 0.1364,
+          "qty": 16125,
+          "exit": 0.1348,
+          "net_pnl": -27.55,
+          "fees": 1.74
+        },
+        {
+          "ref": "XTDK63K",
+          "opened_tr": "2026-08-04T23:17:00+03:00",
+          "closed_tr": "2026-08-05T13:37:00+03:00",
+          "side": "LONG",
+          "ticker": "APT",
+          "entry": 0.578,
+          "qty": 10260.59,
+          "exit": 0.5845,
+          "net_pnl": 62.6,
+          "fees": 4.77
+        },
+        {
+          "ref": "XTCCHI6",
+          "opened_tr": "2026-08-04T18:09:00+03:00",
+          "closed_tr": "2026-08-05T03:53:00+03:00",
+          "side": "LONG",
+          "ticker": "HYPE",
+          "entry": 55.365,
+          "qty": 107.1,
+          "exit": 54.715,
+          "net_pnl": -74.36,
+          "fees": 4.71
+        },
+        {
+          "ref": "XIG2RVA",
+          "opened_tr": "2026-08-04T17:40:00+03:00",
+          "closed_tr": "2026-08-05T06:18:00+03:00",
+          "side": "SHORT",
+          "ticker": "NEAR",
+          "entry": 1.736,
+          "qty": 3415.7,
+          "exit": 1.715,
+          "net_pnl": 66.94,
+          "fees": 4.71
+        }
+      ]
+    }
+  }
+}

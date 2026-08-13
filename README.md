@@ -1,10 +1,47 @@
 # Indicator Bot
 
-TradingView (veya benzeri) HTTP webhook ile gelen JSON sinyallerini alan Flask uygulaması. **Global Binance** spot üzerinden piyasa emri gönderir; risk/stop parametreleriyle pozisyon boyutu ve limit kâr al (TP) denemesi yapar. **Telegram** bildirimi, arka planda **LLM (Claude / OpenAI)** yorumu ve periyodik pozisyon özeti desteklenir.
+TradingView webhook → **Binance Futures** + **Breakout Fund (Playwright)** botu.
 
-**Fund (Breakout Prop)** modu: sunucu kuyruk yazar, PC'de Playwright worker Breakout Terminal'de limit + TP/SL basar. Detaylı kurulum: **[docs/](docs/README.md)**.
+- **Sunucu:** webhook, panel, DB, Binance emirleri, fund kuyruğu
+- **PC worker:** Playwright ile Breakout Terminal’de limit + TP/SL basar
 
-> **Uyarı:** Gerçek API anahtarlarını repoya veya paylaşılan ekran görüntülerine koymayın. `.env` dosyasını `.gitignore` ile takip dışı bırakın.
+> **Uyarı:** `.env`, API anahtarları, Gmail uygulama şifresi ve `data/breakout_storage_state.json` **asla** GitHub’a push edilmez.
+
+---
+
+## Son dönemde yapılanlar (özet)
+
+| Konu | Ne değişti |
+|------|------------|
+| Fund istatistikleri | Breakout kapalı işlemler JSON kaynağı (`data/fund_breakout_trades.json`); hayalet/sync satırları ayrıldı |
+| Panel · İstatistikler | Ayrı **İstatistikler** sekmesi — Fund + Binance yan yana, broker seçiminden bağımsız |
+| Dönemler | 1 / 3 / 7 / 15 / 30 gün özet + sembol tablosu |
+| Geçmiş tablosu | Açılış saati, R, TP/SL sonucu (Fund + Binance) |
+| Fund sync / PnL | Canlı qty sanitize, saçma PnL koruması, duplicate Telegram SL önleme |
+| Fund uyarıları | Stop-zone / stagnant proximity alert’ler Fund’da kapalı (yalnız Binance) |
+| Import | `scripts/import_fund_breakout_canonical.py` — JSON → DB (`--replace` / `--merge`) |
+
+Detaylı changelog: [docs/changelog.md](docs/changelog.md)
+
+---
+
+## Mimari (kısa)
+
+```
+TradingView alarm
+       ↓
+Sunucu bot (Docker, örn. :5001)
+  ├── Binance Futures
+  ├── Fund job kuyruğu (BREAKOUT_MODE=remote)
+  ├── Panel + SQLite
+  └── İstatistik API’leri
+
+PC Worker (scripts/fund_local_worker.py)
+  ├── Kuyruktan iş alır
+  ├── Playwright → Breakout Terminal (LIMIT + TP/SL)
+  ├── Watchlist: fill + koruma
+  └── Open sync: Breakout’ta yoksa DB’yi kapatır
+```
 
 ---
 
@@ -12,102 +49,156 @@ TradingView (veya benzeri) HTTP webhook ile gelen JSON sinyallerini alan Flask u
 
 | Rehber | İçerik |
 |--------|--------|
-| [docs/README.md](docs/README.md) | Dokümantasyon indeksi |
-| [docs/fund-worker-setup.md](docs/fund-worker-setup.md) | **Yeni PC'den worker kurulumu** |
-| [docs/architecture.md](docs/architecture.md) | Sunucu + PC worker mimarisi |
-| [docs/breakout-playwright.md](docs/breakout-playwright.md) | Breakout otomasyon detayları |
-| [docs/environment-variables.md](docs/environment-variables.md) | `.env` değişkenleri |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | Cloudflare, emir formu, open sync |
-| [docs/deployment.md](docs/deployment.md) | Sunucu deploy |
-| [docs/changelog.md](docs/changelog.md) | Son geliştirmeler |
+| **Bu README** | Kurulum + **başka PC’de Playwright worker** |
+| [docs/fund-worker-setup.md](docs/fund-worker-setup.md) | Worker adım adım |
+| [docs/breakout-playwright.md](docs/breakout-playwright.md) | Emir formu, watchlist, open sync |
+| [docs/environment-variables.md](docs/environment-variables.md) | Tüm `.env` değişkenleri |
+| [docs/deployment.md](docs/deployment.md) | Sunucu Docker deploy |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Cloudflare, oturum, sync sorunları |
+| [docs/architecture.md](docs/architecture.md) | Mimari |
+| [docs/changelog.md](docs/changelog.md) | Değişiklik günlüğü |
 
 ---
 
 ## Gereksinimler
 
-- **Python 3.9+** (3.10+ önerilir)
-- İşletim sistemi: macOS / Linux / Windows
+- **Python 3.10+** (3.11 önerilir)
+- Windows 10/11, macOS veya Linux
+- Fund worker için: Chromium (Playwright) + Breakout hesabı + Gmail IMAP uygulama şifresi
 
 ---
 
-## Kurulum
-
-### 1. Depoyu klonlayın ve sanal ortam oluşturun
+## Hızlı kurulum (bot — herhangi bir PC / sunucu)
 
 ```bash
+git clone https://github.com/AlddnAy/indicator-bot.git
 cd indicator-bot
-python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+
+python -m venv .venv
+# Windows:
+.venv\Scripts\Activate.ps1
+# macOS/Linux:
+# source .venv/bin/activate
+
 pip install -U pip
 pip install -r requirements.txt
-```
 
-### 2. Ortam değişkenleri
+copy .env.example .env    # Windows
+# cp .env.example .env    # macOS/Linux
+# .env içini kendi token / API anahtarlarınla doldur
 
-```bash
-cp .env.example .env
-```
-
-`.env` içini düzenleyin. Özet tablo:
-
-| Değişken | Açıklama |
-|----------|-----------|
-| `PORT` | HTTP portu (örn. `5001`). |
-| `WEBHOOK_TOKEN` | Paylaşılan gizli token. Doluysa `/webhook` çağrılarında `X-Webhook-Token` header, `?token=` query veya body `"token"` alanında aynı değer gelmek zorunda; aksi 401. Tünel açıkken **mutlaka** doldurun. |
-| `ENABLE_BINANCE` | `true` = gerçek emir; `false` veya boş = sadece sinyal kabul (dry-run). |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | İmzalı REST için gerekli (`ENABLE_BINANCE=true` iken). |
-| `BINANCE_BASE_URL` | Genelde boş bırakın (`https://api.binance.com`). |
-| `BINANCE_RECV_WINDOW_MS` | İsteğe bağlı (örn. `5000`). |
-| `SIGNAL_LOG_PATH` | Gelen sinyalleri JSON Lines dosyasına yazmak için (isteğe bağlı). |
-| `POST_SIGNAL_COMMENTARY` | `true` = sinyal sonrası arka planda ticker + yorum. |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Telegram bildirimi için. **Chat ID kullanıcı ID’si olmalı** (bot token içindeki sayı değil). |
-| `COMMENTARY_LLM` | `auto` \| `anthropic` \| `openai` \| `none`. |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | LLM için (en az biri; `none` ise API yok). |
-| `ANTHROPIC_COMMENTARY_MODEL` / `OPENAI_COMMENTARY_MODEL` | Model id. |
-| `COMMENTARY_INDICATOR_CONTEXT_PATH` | İndikatör/strateji notu dosyası (.md/.txt); LLM bağlamı (isteğe bağlı). |
-| `COMMENTARY_INDICATOR_CONTEXT_MAX_CHARS` | Bağlam üst sınırı (varsayılan `24000`). |
-| `POSITION_SUMMARY_INTERVAL_SECONDS` | Telegram açıkken periyodik özet (saniye); `0` = sadece `/ozet`. |
-| `POSITION_SUMMARY_INCLUDE_AI` | `true` / `false` — özete LLM eklenip eklenmeyeceği. |
-| `TELEGRAM_POLL_COMMANDS` | `true` = `/sat`, `/ozet` için `getUpdates` dinleyici. Başka bir süreç aynı bota polling yapıyorsa `false` yapın veya çakışmayı giderin (409). |
-
-### 3. Uygulamayı çalıştırma
-
-Proje kökünden:
-
-```bash
-source .venv/bin/activate
 python app.py
 ```
 
-Tarayıcı: `http://127.0.0.1:5001/` (veya seçtiğiniz `PORT`) — basit kontrol paneli ve test webhook alanı.
+Panel: `http://127.0.0.1:5001/`  
+Health: `curl -s http://127.0.0.1:5001/health`
 
-Sağlık kontrolü:
+Unit test:
 
 ```bash
-curl -s http://127.0.0.1:5001/health | python -m json.tool
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
 ---
 
-## Webhook ve TradingView
+## Başka PC’de Playwright (Fund worker) nasıl çalıştırılır?
 
-- **Endpoint:** `POST /webhook` — gövde **JSON nesnesi** olmalı (ham `{...}` metni desteklenir).
-- TradingView genelde **HTTPS** ister; yerelde `ngrok http 5001` gibi bir tünel ile `https://....../webhook` kullanın.
-- **Güvenlik:** Tünel public ise `.env` dosyasında `WEBHOOK_TOKEN` ayarlayın. TradingView için en kolay yol query param:
-  ```
-  https://<tünel-adresi>/webhook?token=<WEBHOOK_TOKEN_değerin>
-  ```
-  Alternatif: JSON gövdesine `"token":"<değer>"` ekleyin (TV alarm mesaj kutusunda).
+Sunucu zaten ayaktaysa (webhook + Binance + kuyruk), **yeni PC’de sadece worker** yeter.
 
-### Örnek gövdeler
+### 1) Repoyu al
 
-Sabit hacim:
-
-```json
-{"islem":"LONG","sembol":"BINANCE:BTCUSDT","hacim":0.001}
+```powershell
+git clone https://github.com/AlddnAy/indicator-bot.git
+cd indicator-bot
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -U pip
+pip install -r requirements.txt
+pip install -r requirements-breakout.txt
+playwright install chromium
 ```
 
-Risk modu (`stop_loss` veya `stop_yuzde` gerekli):
+### 2) `.env` oluştur (PC worker)
+
+`.env.example` dosyasını kopyala, **PC için** şu alanları doldur:
+
+```env
+BREAKOUT_MODE=remote
+BREAKOUT_WALLET_ID=<Breakout Dashboard → Wallet ID>
+BREAKOUT_PLAYWRIGHT_HEADLESS=false
+BREAKOUT_WATCH_HEADLESS=false
+
+FUND_WORKER_SERVER=http://<SUNUCU_IP>:5001
+FUND_WORKER_TOKEN=<sunucu .env ile AYNI token>
+
+BREAKOUT_EMAIL=<gmail>
+BREAKOUT_IMAP_HOST=imap.gmail.com
+BREAKOUT_IMAP_PORT=993
+BREAKOUT_IMAP_PASSWORD=<Gmail UYGULAMA şifresi — normal şifre olmaz>
+```
+
+Gmail uygulama şifresi: Google Hesap → Güvenlik → 2FA açık → Uygulama şifreleri → Mail.
+
+### 3) Breakout oturumu (Playwright cookie)
+
+**Seçenek A — hızlı:** Eski PC’den `data/breakout_storage_state.json` kopyala → yeni PC `data/` altına koy.
+
+**Seçenek B — sıfırdan:**
+
+```powershell
+python scripts/breakout_session_login.py --imap-auto
+```
+
+Tarayıcı açılır; IMAP ile onay maili alınır, oturum kaydedilir.
+
+IMAP testi:
+
+```powershell
+python scripts/breakout_session_login.py --imap-test
+```
+
+### 4) Worker’ı başlat
+
+```powershell
+python scripts/fund_local_worker.py
+```
+
+Beklenen:
+
+```
+=== Fund local worker ===
+server=http://...
+Watchlist taraması headed (görünür tarayıcı).
+Ctrl+C ile dur.
+```
+
+### 5) Kontrol listesi
+
+| Kontrol | Nasıl |
+|---------|-------|
+| Sunucu erişimi | Tarayıcıda `http://<SUNUCU_IP>:5001/health` |
+| Token | 401 → `FUND_WORKER_TOKEN` sunucu ile aynı mı? |
+| Oturum | Worker sign-in’e düşmemeli |
+| Cloudflare | İlk açılışta headed tarayıcıda bir kez doğrula |
+| Tek worker | **Aynı anda iki PC’de worker çalıştırma** |
+
+### Taşırken
+
+1. Eski PC’de worker’ı `Ctrl+C` ile durdur  
+2. Yeni PC’de `.env` + oturum dosyasını hazırla  
+3. `playwright install chromium` unutma  
+4. Wallet ID aktif Breakout hesabıyla eşleşmeli  
+
+Daha ayrıntılı: [docs/fund-worker-setup.md](docs/fund-worker-setup.md) · Playwright detay: [docs/breakout-playwright.md](docs/breakout-playwright.md)
+
+---
+
+## Webhook (TradingView)
+
+- Endpoint: `POST /webhook`
+- Token: `?token=<WEBHOOK_TOKEN>` veya header `X-Webhook-Token`
+- Örnek risk gövdesi:
 
 ```json
 {
@@ -119,36 +210,7 @@ Risk modu (`stop_loss` veya `stop_yuzde` gerekli):
 }
 ```
 
-`islem`: `LONG` veya `SHORT`. Risk modunda bot quote bakiyesinin `risk_yuzde` kadarını 1R zarar olarak hedefler ve `tp_r * R` mesafede TP LIMIT emri açar.
-
-### TradingView alarm yapılandırması
-
-1. TV'de indikatörünü seç → **Alarm oluştur**.
-2. **Webhook URL:** `https://<tünel-adresi>/webhook` (yerelde `ngrok http 5001`).
-3. **Webhook mesajı** kutusuna yukarıdaki örnek JSON'lardan birini yapıştır (TV `{{ticker}}` gibi placeholder'ları çözer).
-4. Token kullanıyorsan URL'e `?token=<değer>` ekle veya JSON'a `"token":"<değer>"` koy.
-
----
-
-## Test
-
-### Unit testler (pytest)
-
-```bash
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest
-```
-
-135+ test; domain doğrulama, risk hesabı, sembol dönüşümü, sayı yuvarlama,
-exchangeInfo cache, audit sink, webhook token route'larını kapsar.
-
-### Yerel duman testi (emir göndermez, gerçek HTTP açar)
-
-```bash
-.venv/bin/python scripts/smoke_test_webhook.py
-```
-
-Test, `ENABLE_BINANCE` kapalı güvenli ayarlarla `/health` ve `/webhook` çağırır.
+Fund sadece panelde seçili coinlerde işlem açar; Binance tüm alarmları alır.
 
 ---
 
@@ -156,23 +218,23 @@ Test, `ENABLE_BINANCE` kapalı güvenli ayarlarla `/health` ve `/webhook` çağ�
 
 | Yol | Rol |
 |-----|-----|
-| `app.py` | Giriş noktası, `load_dotenv`, Flask `run`. |
-| `indicator_bot/domain/` | `Signal`, doğrulama; framework’ten bağımsız. |
-| `indicator_bot/application/` | Ayarlar, port tanımları, use case’ler. |
-| `indicator_bot/delivery/http/` | Flask rotaları, `app_factory`, statik panel. |
-| `indicator_bot/infrastructure/binance/` | Global Binance executor + probe + account + symbols + risk_sizing. |
-| `indicator_bot/infrastructure/telegram/` | Telegram bildirim, komut dinleyici, pozisyon özeti döngüsü. |
-| `indicator_bot/infrastructure/commentary/` | LLM yorum (Anthropic / OpenAI) + ticker. |
-| `indicator_bot/infrastructure/audit/` | Sinyal log + JSONL sink. |
-| `scripts/smoke_test_webhook.py` | Yerel smoke test. |
+| `app.py` | Giriş noktası |
+| `indicator_bot/delivery/http/` | Panel + API |
+| `indicator_bot/infrastructure/binance*` | Binance Futures |
+| `indicator_bot/infrastructure/fund/` | Playwright, sync, canonical stats |
+| `scripts/fund_local_worker.py` | **PC Playwright worker** |
+| `scripts/breakout_session_login.py` | Oturum kur |
+| `scripts/import_fund_breakout_canonical.py` | Breakout geçmiş → DB |
+| `data/fund_breakout_trades.json` | Doğrulanmış Fund istatistik kaynağı |
 
 ---
 
-## Sık karşılaşılan sorunlar
+## Sık sorunlar
 
-- **401 / -2015 (Binance):** API anahtarı, imza veya IP whitelist; spot işlem izni açık olmalı.
-- **-1121 invalid symbol:** Sembol borsada listelenmiyor veya `symbol_map` ile uyuşmuyor.
-- **-1013 / NOTIONAL:** Emir tutarı minimum işlem büyüklüğünün altında.
-- **Telegram 403:** `TELEGRAM_CHAT_ID` kullanıcı ID’si olmalı.
-- **Telegram 409:** Aynı bota birden fazla `getUpdates` (ikinci süreç veya BotFather webhook); tek süreç veya `TELEGRAM_POLL_COMMANDS=false`.
-- **Webhook 400 “JSON bekliyor”:** TradingView mesaj kutusuna düz metin yerine geçerli JSON yapıştırın.
+- **401 worker:** `FUND_WORKER_TOKEN` / sunucu URL yanlış  
+- **Cloudflare takılı:** `BREAKOUT_PLAYWRIGHT_HEADLESS=false`  
+- **IMAP login yok:** Gmail **uygulama şifresi** kullan  
+- **Çift SL Telegram:** eski worker + yeni worker aynı anda → birini kapat  
+- **Binance 401/-2015:** API key / IP whitelist  
+
+Daha fazla: [docs/troubleshooting.md](docs/troubleshooting.md)

@@ -14,6 +14,12 @@ import logging
 from typing import Any
 
 from indicator_bot.application.ports import OpenPositionRow
+from indicator_bot.infrastructure.fund.open_sync import (
+    MAX_PLAUSIBLE_FUND_PNL_R,
+    is_plausible_fund_pnl,
+    sanitize_fund_live_qty,
+    valid_fund_entry_price,
+)
 from indicator_bot.infrastructure.persistence.connection import DbConnectionFactory
 
 logger = logging.getLogger(__name__)
@@ -43,17 +49,20 @@ def _is_fund_ghost_close_row(row: dict[str, Any]) -> bool:
     notional = entry * qty
     if notional > 0 and entry > 1 and (pnl / notional) > 0.5:
         return True
+    try:
+        pnl_r = float(row.get("pnl_r") if row.get("pnl_r") is not None else 0)
+        if abs(pnl_r) > MAX_PLAUSIBLE_FUND_PNL_R:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if not is_plausible_fund_pnl(pnl, None):
+        return True
     return False
 
 
 def _valid_fund_live_entry(symbol: str, entry: float | None) -> bool:
     """Canlı sync giriş fiyatı doğrulama — size_usd yanlış parse edilirse reddet."""
-    if entry is None or entry <= 0:
-        return False
-    sym = str(symbol or "").upper()
-    if sym not in _FUND_MAJOR_SYMBOLS and entry > 50:
-        return False
-    return True
+    return valid_fund_entry_price(symbol, entry)
 
 
 class SqlitePositionRepository:
@@ -557,6 +566,164 @@ class SqlitePositionRepository:
             "include_cancelled": include_cancelled,
         }
 
+    def stats_by_symbol_timeframe(
+        self,
+        *,
+        days: int = 7,
+        broker: str | None = None,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+        include_cancelled: bool = True,
+        opened_since: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Kapalı işlemleri sembol + timeframe bazında grupla (TP/SL/winrate).
+
+        TradingView benzeri özet: tp_count, sl_count, decided=tp+sl, win_rate.
+        """
+        from collections import defaultdict
+        from datetime import datetime, timedelta, timezone
+
+        days = max(1, min(int(days), 365))
+        since_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+        conn = self._cf.get()
+        sql = """
+            SELECT symbol_binance, timeframe, close_reason, pnl_quote, status, broker,
+                   strategy, entry_price, executed_qty, closed_at
+            FROM positions
+            WHERE status LIKE 'CLOSED%'
+              AND closed_at >= ?
+        """
+        params: list = [since_iso]
+        if broker:
+            sql += " AND broker = ?"
+            params.append(broker)
+        if symbol:
+            sql += " AND UPPER(symbol_binance) = ?"
+            params.append(symbol.strip().upper())
+        if timeframe is not None and str(timeframe).strip() != "":
+            sql += " AND COALESCE(timeframe, '') = ?"
+            params.append(str(timeframe).strip())
+        if opened_since:
+            sql += " AND opened_at >= ?"
+            params.append(opened_since)
+        if not include_cancelled:
+            sql += """
+                AND UPPER(COALESCE(close_reason, '')) NOT IN ('CANCELLED', 'CANCELED')
+                AND UPPER(COALESCE(status, '')) NOT LIKE '%CANCEL%'
+            """
+        rows = conn.execute(sql, params).fetchall()
+
+        sym_filter = symbol.strip().upper() if symbol else None
+        tf_filter = str(timeframe).strip() if timeframe is not None and str(timeframe).strip() else None
+
+        Group = dict[str, Any]
+        groups: dict[tuple[str, str], Group] = defaultdict(
+            lambda: {
+                "tp": 0,
+                "sl": 0,
+                "other": 0,
+                "wins": 0,
+                "losses": 0,
+                "pnl": 0.0,
+                "total": 0,
+            }
+        )
+        all_symbols: set[str] = set()
+        all_timeframes: set[str] = set()
+
+        for r in rows:
+            row = dict(r)
+            if broker == "fund" and _is_fund_ghost_close_row(row):
+                continue
+            sym = str(row["symbol_binance"] or "").upper()
+            tf = str(row["timeframe"] or "").strip()
+            if sym_filter and sym != sym_filter:
+                continue
+            if tf_filter is not None and tf != tf_filter:
+                continue
+
+            all_symbols.add(sym)
+            if tf:
+                all_timeframes.add(tf)
+
+            key = (sym, tf)
+            g = groups[key]
+            g["total"] += 1
+
+            reason = str(row["close_reason"] or "").upper()
+            if reason == "TP":
+                g["tp"] += 1
+            elif reason == "SL":
+                g["sl"] += 1
+            else:
+                g["other"] += 1
+
+            pnl = row["pnl_quote"]
+            if pnl is not None:
+                pnl_f = float(pnl)
+                g["pnl"] += pnl_f
+                if pnl_f > 0:
+                    g["wins"] += 1
+                elif pnl_f < 0:
+                    g["losses"] += 1
+
+        def _row_stats(sym: str, tf: str, g: Group) -> dict[str, Any]:
+            decided = g["tp"] + g["sl"]
+            win_rate = round((g["tp"] / decided) * 100.0, 1) if decided else 0.0
+            return {
+                "symbol": sym,
+                "timeframe": tf or "—",
+                "tp": g["tp"],
+                "sl": g["sl"],
+                "other": g["other"],
+                "total": g["total"],
+                "decided": decided,
+                "win_rate": win_rate,
+                "wins": g["wins"],
+                "losses": g["losses"],
+                "pnl": round(g["pnl"], 8),
+            }
+
+        out_rows = [
+            _row_stats(sym, tf, g)
+            for (sym, tf), g in groups.items()
+        ]
+        out_rows.sort(key=lambda x: (-x["total"], x["symbol"], x["timeframe"]))
+
+        sum_tp = sum(r["tp"] for r in out_rows)
+        sum_sl = sum(r["sl"] for r in out_rows)
+        sum_other = sum(r["other"] for r in out_rows)
+        sum_total = sum(r["total"] for r in out_rows)
+        sum_decided = sum_tp + sum_sl
+        sum_pnl = round(sum(r["pnl"] for r in out_rows), 8)
+        sum_wins = sum(r["wins"] for r in out_rows)
+        sum_losses = sum(r["losses"] for r in out_rows)
+
+        return {
+            "days": days,
+            "since": since_iso,
+            "broker": broker or "all",
+            "include_cancelled": include_cancelled,
+            "filter_symbol": sym_filter,
+            "filter_timeframe": tf_filter,
+            "summary": {
+                "tp": sum_tp,
+                "sl": sum_sl,
+                "other": sum_other,
+                "total": sum_total,
+                "decided": sum_decided,
+                "win_rate": round((sum_tp / sum_decided) * 100.0, 1) if sum_decided else 0.0,
+                "wins": sum_wins,
+                "losses": sum_losses,
+                "pnl": sum_pnl,
+            },
+            "rows": out_rows,
+            "available_symbols": sorted(all_symbols),
+            "available_timeframes": sorted(all_timeframes),
+        }
+
     def _count_closed_raw(
         self,
         broker: str | None = None,
@@ -882,6 +1049,91 @@ class SqlitePositionRepository:
         ).fetchone()
         return row["at"] if row else None
 
+    def last_fund_symbol_event_at(
+        self,
+        symbol_binance: str,
+        side: str,
+        kind: str,
+    ) -> str | None:
+        """Fund sembol+yön genelinde son olay (çift OPEN satırı spam'ini keser)."""
+        conn = self._cf.get()
+        row = conn.execute(
+            """
+            SELECT e.at FROM position_events e
+            JOIN positions p ON p.id = e.position_id
+            WHERE p.broker = 'fund'
+              AND p.symbol_binance = ? AND p.side = ?
+              AND e.kind = ?
+            ORDER BY e.at DESC LIMIT 1
+            """,
+            (symbol_binance.upper(), side.upper(), kind),
+        ).fetchone()
+        return row["at"] if row else None
+
+    def fund_close_notify_recent(
+        self,
+        symbol_binance: str,
+        side: str,
+        *,
+        within_minutes: int = 45,
+    ) -> bool:
+        """Aynı coin+yön için yakın zamanda kapanış Telegram'ı gittiyse True."""
+        from datetime import datetime, timedelta, timezone
+
+        since = (datetime.now(timezone.utc) - timedelta(minutes=within_minutes)).isoformat()
+        conn = self._cf.get()
+        row = conn.execute(
+            """
+            SELECT 1 FROM position_events e
+            JOIN positions p ON p.id = e.position_id
+            WHERE p.broker = 'fund'
+              AND p.symbol_binance = ? AND p.side = ?
+              AND e.kind = 'close_notified'
+              AND e.at >= ?
+            LIMIT 1
+            """,
+            (symbol_binance.upper(), side.upper(), since),
+        ).fetchone()
+        return row is not None
+
+    def dedupe_fund_open_symbol_side(
+        self,
+        symbol_binance: str,
+        side: str,
+    ) -> int:
+        """Aynı fund sembol+yön için birden fazla OPEN/PENDING varsa en yenisini tut."""
+        from datetime import datetime, timezone
+
+        sym = symbol_binance.upper()
+        sd = side.upper()
+        conn = self._cf.get()
+        rows = conn.execute(
+            """
+            SELECT id FROM positions
+            WHERE broker = 'fund' AND symbol_binance = ? AND side = ?
+              AND status IN ('OPEN', 'PENDING')
+            ORDER BY id DESC
+            """,
+            (sym, sd),
+        ).fetchall()
+        if len(rows) <= 1:
+            return 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+        merged = 0
+        for r in rows[1:]:
+            pid = int(r["id"])
+            self.close(
+                pid,
+                closed_at_iso=now_iso,
+                close_price=None,
+                close_reason="MERGED",
+                pnl_quote=None,
+                pnl_r=None,
+            )
+            merged += 1
+            logger.info("fund dedupe MERGED duplicate OPEN id=%s %s %s", pid, sym, sd)
+        return merged
+
     # ─────────────────────────────────────────────────────────────────────────
     # Breakout canlı senkron
     # ─────────────────────────────────────────────────────────────────────────
@@ -973,28 +1225,23 @@ class SqlitePositionRepository:
 
         inserted = updated = reactivated = 0
         conn = self._cf.get()
+        max_notional = 10_000.0
 
         for raw in items:
             sym = str(raw.get("symbol") or "").upper()
             side = str(raw.get("side") or "").upper()
             if not sym or side not in ("LONG", "SHORT"):
                 continue
-            entry = raw.get("entry")
-            try:
-                entry_f = float(entry) if entry is not None else None
-            except (TypeError, ValueError):
-                entry_f = None
-            qty = raw.get("qty")
-            size_usd = raw.get("size_usd")
-            try:
-                qty_f = float(qty) if qty is not None else None
-            except (TypeError, ValueError):
-                qty_f = None
-            if qty_f is None and size_usd is not None and entry_f:
-                try:
-                    qty_f = float(size_usd) / float(entry_f)
-                except (TypeError, ValueError, ZeroDivisionError):
-                    qty_f = None
+
+            self.dedupe_fund_open_symbol_side(sym, side)
+
+            entry_f, qty_f = sanitize_fund_live_qty(
+                sym,
+                entry=raw.get("entry"),
+                qty=raw.get("qty"),
+                size_usd=raw.get("size_usd"),
+                max_notional_usdt=max_notional,
+            )
 
             stop_f = tp_f = None
             if entry_f is not None:
@@ -1002,12 +1249,20 @@ class SqlitePositionRepository:
 
             active = self.find_fund_active_by_symbol_side(sym, side)
             if active is not None:
+                if entry_f is None and qty_f is None:
+                    continue
+                strat = str(getattr(active, "strategy", None) or "")
+                has_webhook_levels = (
+                    strat != "breakout_live_sync"
+                    and active.stop_price is not None
+                    and active.tp_price is not None
+                )
                 self.update_fund_live_fields(
                     active.id,
                     entry_price=entry_f,
                     executed_qty=qty_f,
-                    stop_price=stop_f,
-                    tp_price=tp_f,
+                    stop_price=None if has_webhook_levels else stop_f,
+                    tp_price=None if has_webhook_levels else tp_f,
                 )
                 updated += 1
                 continue

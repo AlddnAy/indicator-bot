@@ -41,6 +41,7 @@ from indicator_bot.infrastructure.position_tracker.state_machine import (
     signed_distance_pct,
 )
 from indicator_bot.infrastructure.telegram.notify import send_telegram_message
+from indicator_bot.infrastructure.fund.open_sync import is_plausible_fund_pnl
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +286,24 @@ class PositionTracker:
         if not rows:
             return
 
+        # Fund: aynı sembol+yön çift OPEN satırı varsa birleştir (Telegram spam).
+        seen_fund: set[tuple[str, str]] = set()
+        for row in rows:
+            if getattr(row, "broker", "binance") != "fund":
+                continue
+            key = (row.symbol_binance.upper(), row.side.upper())
+            if key in seen_fund:
+                continue
+            seen_fund.add(key)
+            try:
+                self._repo.dedupe_fund_open_symbol_side(row.symbol_binance, row.side)
+            except Exception:  # noqa: BLE001
+                logger.exception("fund dedupe hata %s", key)
+
+        rows = self._repo.list_open()
+        if not rows:
+            return
+
         symbols = {row.symbol_binance for row in rows if row.symbol_binance}
         try:
             prices = self._price_fetcher(self._settings.binance_base_url, symbols)
@@ -506,6 +525,10 @@ class PositionTracker:
             self._handle_closure(row, reason, fill_price, now_dt, now_iso)
             return  # Kapandı → uyarıya gerek yok.
 
+        # Fund: stop/TP yakınlık Telegram'ı yok — yalnızca Binance (Futures/Spot).
+        if getattr(row, "broker", "binance") == "fund":
+            return
+
         # ── KORUMA NÖBETÇİSİ (yalnızca Binance) ───────────────────────────
         if getattr(row, "broker", "binance") != "fund":
             self._ensure_protection_guard(row, now_iso)
@@ -555,6 +578,7 @@ class PositionTracker:
                 self._emit_alert(
                     pos, "stagnant_near_sl", now_price, now_dt, now_iso,
                     minutes_in_zone=minutes,
+                    broker=getattr(row, "broker", "binance"),
                 )
 
         in_tp_zone = kind == "approaching_tp"
@@ -562,9 +586,15 @@ class PositionTracker:
 
         # Yakınlık uyarısı yalnızca bölgeye İLK girişte (30 dk tekrar spam yok).
         if kind == "approaching_sl" and just_entered_sl:
-            self._emit_alert(pos, kind, now_price, now_dt, now_iso)
+            self._emit_alert(
+                pos, kind, now_price, now_dt, now_iso,
+                broker=getattr(row, "broker", "binance"),
+            )
         elif kind == "approaching_tp" and just_entered_tp:
-            self._emit_alert(pos, kind, now_price, now_dt, now_iso)
+            self._emit_alert(
+                pos, kind, now_price, now_dt, now_iso,
+                broker=getattr(row, "broker", "binance"),
+            )
 
     # ─────────────────────────────────────────────────────────────────────────
     # Koruma nöbetçisi — açık pozisyonun eksik TP/SL emirlerini kur
@@ -633,6 +663,7 @@ class PositionTracker:
         now_iso: str,
         *,
         minutes_in_zone: int | None = None,
+        broker: str = "binance",
     ) -> None:
         """Cooldown geçtiyse uyarıyı Telegram'a gönder + event olarak yaz."""
         if not self._alerts_enabled():
@@ -650,6 +681,15 @@ class PositionTracker:
         last = self._repo.last_event_at(pos.id, kind)
         if _is_cooldown_active(last, self._settings.alert_cooldown_minutes, now_dt):
             return
+
+        if broker == "fund":
+            sym_last = self._repo.last_fund_symbol_event_at(
+                pos.symbol, pos.side.value, kind
+            )
+            if _is_cooldown_active(
+                sym_last, self._settings.alert_cooldown_minutes, now_dt
+            ):
+                return
 
         msg = _format_alert_message(pos, kind, now_price, minutes_in_zone=minutes_in_zone)
 
@@ -792,10 +832,14 @@ class PositionTracker:
         - FUTURES: pozisyon miktarı 0.
         - SPOT: TP/SL order FILLED.
         """
-        # Fon broker: mark fiyat TP/SL (paper + remote).
-        # Remote'da Breakout gerçek kaynak olsa da panel/DB senkronu için
-        # fiyat seviyesi veya %1 eşiği ile kapat (worker yedek kalır).
+        # Fon broker: mark fiyat TP/SL (paper).
+        # Remote/live: kapanış PC worker (Breakout open sync) — tracker müdahale etmesin.
         if getattr(row, "broker", "binance") == "fund":
+            mode = (
+                getattr(self._settings, "breakout_mode", None) or "paper"
+            ).strip().lower()
+            if mode in ("remote", "live"):
+                return None
             if now_price is None or now_price <= 0:
                 return None
             from indicator_bot.infrastructure.fund.open_sync import fund_effective_stop_tp
@@ -1011,6 +1055,25 @@ class PositionTracker:
     ) -> None:
         """Pozisyonu kapat (PnL hesapla), DB'ye yaz, Telegram'a bildir."""
         pnl_quote, pnl_r = self._compute_pnl(row, fill_price, reason)
+
+        if getattr(row, "broker", None) == "fund":
+            max_notional = 10_000.0
+            if self._runtime is not None:
+                try:
+                    max_notional = float(
+                        self._runtime.get().get("fund_max_notional_usdt", max_notional)
+                    )
+                except (TypeError, ValueError):
+                    pass
+            if not is_plausible_fund_pnl(
+                pnl_quote, pnl_r, max_notional_usdt=max_notional
+            ):
+                logger.warning(
+                    "Fund kapanış atlandı (saçma PnL) position=%s %s pnl=%s r=%s",
+                    row.id, row.symbol_binance, pnl_quote, pnl_r,
+                )
+                return
+
         try:
             self._repo.close(
                 row.id,
@@ -1032,14 +1095,43 @@ class PositionTracker:
             pnl_quote=pnl_quote,
             pnl_r=pnl_r,
         )
-        if self._settings.telegram_bot_token and self._settings.telegram_chat_id:
+        skip_tg = False
+        if getattr(row, "broker", None) == "fund":
+            try:
+                skip_tg = self._repo.fund_close_notify_recent(
+                    row.symbol_binance, row.side
+                )
+            except Exception:  # noqa: BLE001
+                skip_tg = False
+        if (
+            not skip_tg
+            and self._settings.telegram_bot_token
+            and self._settings.telegram_chat_id
+        ):
             self._notifier(
                 bot_token=self._settings.telegram_bot_token,
                 chat_id=self._settings.telegram_chat_id,
                 text=msg,
             )
-        else:
+            if getattr(row, "broker", None) == "fund":
+                try:
+                    self._repo.add_event(
+                        row.id,
+                        at_iso=now_iso,
+                        kind="close_notified",
+                        detail={"message": msg, "reason": reason},
+                        sent_to_telegram=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        elif not self._settings.telegram_bot_token or not self._settings.telegram_chat_id:
             logger.info("Pozisyon kapandı (Telegram kapalı): %s", msg)
+        elif skip_tg:
+            logger.info(
+                "Kapanış Telegram atlandı (yakın zamanda aynı coin): %s %s",
+                row.symbol_binance,
+                row.side,
+            )
 
         # Fon broker günlük risk sayacı (UTC) — fund_risk_r panelden (runtime).
         if self._daily_risk is not None and getattr(row, "broker", None) == "fund":
@@ -1081,8 +1173,10 @@ class PositionTracker:
         pnl_quote = diff * qty if qty else None
 
         pnl_r: float | None = None
-        eff_stop, _ = PositionTracker._resolve_fund_stop_tp(row)
-        risk_stop = stop if stop is not None else eff_stop
+        risk_stop = stop
+        if risk_stop is None and getattr(row, "broker", "binance") == "fund":
+            eff_stop, _ = PositionTracker._resolve_fund_stop_tp(row)
+            risk_stop = eff_stop
         if risk_stop is not None:
             risk = (entry - risk_stop) if is_long else (risk_stop - entry)
             if risk and abs(risk) > 0:

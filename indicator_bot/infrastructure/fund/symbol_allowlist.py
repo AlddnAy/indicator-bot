@@ -4,34 +4,72 @@ Fon (Breakout) işlem sembol allowlist.
 Webhook / Binance: DOGEUSDT
 Terminal:          DOGEUSDT.P  (aynı coin; .P soneki normalize edilir)
 
-Varsayılan aktif: DOGE + XRP (max 2 eşzamanlı pozisyon kuralı ile uyumlu).
-Havuz: panelden işaretlenebilir adaylar.
-Not: Panelde coin sayısı artırılabilir; ama eşzamanlı açık+pending pozisyon limiti ayrıca `rules.py` içinde 2'dir.
+Panel coin havuzu — Breakout terminalde listelenen tüm adaylar.
+Seçilen coinler fund_symbols olarak kaydedilir; eşzamanlı limit ayrı (fund_max_open_positions).
 """
 
 from __future__ import annotations
 
-# Panel checkbox havuzu (gösterim sırası).
+# Breakout terminal MARKET listesi (55 coin — alfabetik).
 FUND_SYMBOL_POOL: tuple[str, ...] = (
-    "DOGEUSDT",
-    "XRPUSDT",
-    "NEARUSDT",
-    "HBARUSDT",
-    "FILUSDT",
-    "CRVUSDT",
-    "ADAUSDT",
-    "AVAXUSDT",
-    "HYPEUSDT",
-    "LINKUSDT",
-    "INJUSDT",
     "AAVEUSDT",
+    "ADAUSDT",
+    "AIXBTUSDT",
+    "ALGOUSDT",
+    "APTUSDT",
+    "ARBUSDT",
+    "ASTERUSDT",
+    "ATOMUSDT",
+    "AVAXUSDT",
+    "BCHUSDT",
+    "BNBUSDT",
+    "BTCUSDT",
+    "CRVUSDT",
+    "DOGEUSDT",
+    "DOTUSDT",
+    "ETCUSDT",
+    "ETHUSDT",
     "FARTCOINUSDT",
-    "GRAMUSDT",
+    "FILUSDT",
+    "GRASSUSDT",
+    "HBARUSDT",
+    "HYPEUSDT",
+    "INJUSDT",
+    "JTOUSDT",
+    "JUPUSDT",
+    "KAITOUSDT",
+    "LDOUSDT",
+    "LINKUSDT",
+    "LTCUSDT",
+    "MOODENGUSDT",
+    "NEARUSDT",
+    "ONDOUSDT",
+    "OPUSDT",
+    "PENGUUSDT",
+    "PNUTUSDT",
+    "POLUSDT",
+    "POPCATUSDT",
+    "PUMPUSDT",
+    "RENDERUSDT",
+    "SUSDT",
+    "SOLUSDT",
+    "STXUSDT",
+    "SUIUSDT",
     "TAOUSDT",
+    "TIAUSDT",
+    "TRUMPUSDT",
+    "TRXUSDT",
+    "UNIUSDT",
+    "VIRTUALUSDT",
+    "WIFUSDT",
+    "WLDUSDT",
+    "XPLUSDT",
+    "XRPUSDT",
+    "XYZ100USDT",
     "ZECUSDT",
 )
 
-# İlk kurulum varsayılanı — tam 2 coin.
+# İlk kurulum varsayılanı.
 DEFAULT_FUND_SYMBOLS: list[str] = ["DOGEUSDT", "XRPUSDT"]
 
 
@@ -77,3 +115,28 @@ def symbol_allowed_for_fund(symbol: str, allowed: list[str] | None) -> bool:
     n = normalize_fund_symbol(symbol)
     allowed_n = {normalize_fund_symbol(a) for a in allowed}
     return n in allowed_n
+
+
+def coerce_stats_watch_symbols(raw: object) -> list[str] | None:
+    """
+    İstatistik-only izleme listesi — havuz dışı semboller de kabul edilir (yeni coinler).
+    Boş liste geçerli (tüm semboller kapalı).
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.replace(";", ",").split(",")]
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(p).strip() for p in raw]
+    else:
+        return None
+    out: list[str] = []
+    for p in parts:
+        if not p:
+            continue
+        n = normalize_fund_symbol(p)
+        if not n.endswith("USDT"):
+            continue
+        if n not in out:
+            out.append(n)
+    return out

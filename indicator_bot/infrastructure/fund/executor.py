@@ -116,6 +116,14 @@ class BreakoutFundExecutor:
             if isinstance(raw, list) and raw:
                 allowed_syms = [str(x) for x in raw]
 
+        max_open = 3
+        if self._runtime is not None:
+            try:
+                max_open = int(self._runtime.get().get("fund_max_open_positions", 3))
+            except (TypeError, ValueError):
+                max_open = 3
+        max_open = max(1, min(10, max_open))
+
         rules = evaluate_fund_rules(
             signal,
             fund_risk_r=fund_r,
@@ -123,6 +131,7 @@ class BreakoutFundExecutor:
             position_repo=self._position_repo,
             allowed_symbols=allowed_syms,
             symbol_binance=symbol,
+            max_positions=max_open,
         )
         if not rules.ok:
             logger.info("Fon kural engeli: %s — %s", symbol, rules.error)

@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORTAL_URL = "https://portal.breakoutprop.com/sign-in"
+DEFAULT_DASHBOARD_URL = "https://portal.breakoutprop.com/app/dashboard"
 DEFAULT_DASHBOARD_HINT = "portal.breakoutprop.com"
 
 # TR/EN olası buton metinleri (ekran görüntüsünde "Open Terminal").
@@ -133,7 +134,6 @@ def launch_browser(
         ],
     }
     if headless:
-        # Playwright 1.40+: yeni headless (chrome-headless-shell yerine chrome)
         launch_kwargs["headless"] = True
         launch_kwargs["args"].append("--headless=new")
     else:
@@ -144,10 +144,21 @@ def launch_browser(
     )
     if proxy_cfg:
         launch_kwargs["proxy"] = proxy_cfg
-        # Logda şifre yok — sadece server
         logger.info("Playwright proxy: %s", proxy_cfg.get("server"))
 
-    browser = playwright.chromium.launch(**launch_kwargs)
+    last_launch_err: Exception | None = None
+    browser = None
+    for channel in ("chrome", None):
+        try:
+            kw = dict(launch_kwargs)
+            if channel:
+                kw["channel"] = channel
+            browser = playwright.chromium.launch(**kw)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_launch_err = exc
+    if browser is None:
+        raise last_launch_err or RuntimeError("Chromium başlatılamadı")
     kwargs: dict[str, Any] = {
         "viewport": {"width": 1400, "height": 900},
         "locale": "tr-TR",
@@ -171,6 +182,84 @@ def launch_browser(
     )
     page = context.new_page()
     return browser, context, page
+
+
+def launch_persistent_watch_context(
+    playwright: Any,
+    profile_dir: Path,
+    *,
+    headless: bool = False,
+    storage_path: Path | None = None,
+    settings: Any | None = None,
+):
+    """
+    Canlı sync için kalıcı Chrome profili — tarayıcı kapanmaz, CF cookie'leri kalır.
+    Returns: (playwright_instance, context, page) — caller browser.close() yapmamalı.
+    """
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    args = [
+        "--disable-blink-features=AutomationControlled",
+        "--disable-dev-shm-usage",
+        "--no-sandbox",
+        "--disable-infobars",
+    ]
+    if headless:
+        args.append("--headless=new")
+
+    proxy_cfg = resolve_playwright_proxy(settings)
+    kwargs: dict[str, Any] = {
+        "user_data_dir": str(profile_dir),
+        "headless": headless,
+        "args": args,
+        "viewport": {"width": 1400, "height": 900},
+        "locale": "tr-TR",
+        "timezone_id": "Europe/Istanbul",
+        "user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        ),
+        "color_scheme": "dark",
+    }
+    if proxy_cfg:
+        kwargs["proxy"] = proxy_cfg
+        logger.info("Playwright watch proxy: %s", proxy_cfg.get("server"))
+
+    last_err: Exception | None = None
+    for channel in ("chrome", None):
+        try:
+            launch_kw = dict(kwargs)
+            if channel:
+                launch_kw["channel"] = channel
+            context = playwright.chromium.launch_persistent_context(**launch_kw)
+            context.add_init_script(
+                """
+                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                window.chrome = { runtime: {} };
+                """
+            )
+            if storage_path and storage_exists(storage_path):
+                try:
+                    import json
+
+                    state = json.loads(storage_path.read_text(encoding="utf-8"))
+                    cookies = state.get("cookies") or []
+                    if cookies:
+                        context.add_cookies(cookies)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("storage cookie import: %s", exc)
+            page = context.pages[0] if context.pages else context.new_page()
+            logger.info(
+                "Breakout watch oturumu (%s, %s)",
+                "headless" if headless else "headed",
+                channel or "chromium",
+            )
+            return context, page
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            logger.debug("launch_persistent channel=%s: %s", channel, exc)
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("Breakout watch context açılamadı")
 
 
 def page_looks_like_cloudflare(page: Any) -> bool:
@@ -218,8 +307,9 @@ def wait_through_cloudflare(page: Any, *, timeout_ms: int = 90_000) -> None:
         else "proxy çalışıyor mu / IP residential mi kontrol et"
     )
     raise TimeoutError(
-        "Cloudflare bot koruması geçilemedi (sunucu IP engeli). "
-        f"Trade sayfası açılmıyor — {proxy_hint}."
+        "Cloudflare bot koruması geçilemedi. "
+        f"Trade sayfası açılmıyor — {proxy_hint}. "
+        "Oturum tazele: python scripts/breakout_session_login.py --imap-auto"
     )
 
 
@@ -230,8 +320,34 @@ def save_storage(context: Any, storage_path: Path) -> Path:
     return storage_path
 
 
+def page_looks_like_sign_in(page: Any) -> bool:
+    """Sign-in / login sayfası (dashboard ile karışmasın)."""
+    try:
+        url = (page.url or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    if any(x in url for x in ("sign-in", "/login", "sign_in")):
+        return True
+    if page_looks_like_email_confirm(page):
+        return False
+    try:
+        if _portal_email_input_visible(page):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def page_looks_like_dashboard(page: Any) -> bool:
-    """Dashboard sinyalleri (ekran görüntülerinden)."""
+    """Dashboard sinyalleri (sign-in sayfasındaki 'ACTIVE' vb. metinlere düşme)."""
+    if page_looks_like_sign_in(page):
+        return False
+    try:
+        url = (page.url or "").lower()
+        if "sign-in" in url or "/login" in url:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     hints = (
         "Open Terminal",
         "Terminali Aç",
@@ -240,7 +356,6 @@ def page_looks_like_dashboard(page: Any) -> bool:
         "Goals Overview",
         "Account Balance",
         "Turbo Eval",
-        "ACTIVE",
     )
     for h in hints:
         try:
@@ -264,33 +379,65 @@ def page_looks_like_terminal(page: Any) -> bool:
     return False
 
 
-def wait_for_login_success(page: Any, *, timeout_ms: int = 600_000) -> str:
+def wait_for_login_success(
+    page: Any, *, timeout_ms: int = 600_000, context: Any | None = None
+) -> str:
     """
     Mail doğrulaması sonrası: dashboard VEYA terminal görünene kadar bekle.
+    Auth popup sekmeleri otomatik kapatılır.
 
     Returns: "dashboard" | "terminal"
     """
+    ctx = context or page.context
     deadline = time.time() + timeout_ms / 1000.0
     while time.time() < deadline:
+        dismiss_auth_popup_pages(ctx, keep_page=None)
+
+        candidates = list(ctx.pages) if ctx.pages else [page]
+        for p in candidates:
+            try:
+                if p.is_closed():
+                    continue
+                if page_looks_like_auth_popup(p):
+                    continue
+                if page_looks_like_sign_in(p):
+                    continue
+                if page_looks_like_terminal(p):
+                    logger.info("Login OK — Terminal UI görüldü (%s)", p.url or "")
+                    try:
+                        p.bring_to_front()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return "terminal"
+                if page_looks_like_dashboard(p):
+                    logger.info("Login OK — Dashboard görüldü (%s)", p.url or "")
+                    try:
+                        p.bring_to_front()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return "dashboard"
+                for name in OPEN_TERMINAL_NAMES:
+                    btn = p.get_by_role("button", name=re.compile(name, re.I))
+                    if btn.count() > 0 and btn.first.is_visible():
+                        logger.info("Login OK — Open Terminal butonu")
+                        try:
+                            p.bring_to_front()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return "dashboard"
+                    link = p.get_by_role("link", name=re.compile(name, re.I))
+                    if link.count() > 0 and link.first.is_visible():
+                        try:
+                            p.bring_to_front()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return "dashboard"
+            except Exception:  # noqa: BLE001
+                continue
         try:
-            if page_looks_like_terminal(page):
-                logger.info("Login OK — Terminal UI görüldü")
-                return "terminal"
-            if page_looks_like_dashboard(page):
-                logger.info("Login OK — Dashboard görüldü")
-                return "dashboard"
-            # Open Terminal butonu (role esnek)
-            for name in OPEN_TERMINAL_NAMES:
-                btn = page.get_by_role("button", name=re.compile(name, re.I))
-                if btn.count() > 0 and btn.first.is_visible():
-                    logger.info("Login OK — Open Terminal butonu")
-                    return "dashboard"
-                link = page.get_by_role("link", name=re.compile(name, re.I))
-                if link.count() > 0 and link.first.is_visible():
-                    return "dashboard"
+            page.wait_for_timeout(1000)
         except Exception:  # noqa: BLE001
-            pass
-        page.wait_for_timeout(1000)
+            time.sleep(1.0)
     raise TimeoutError(
         "Giriş tamamlanmadı — dashboard/terminal görünmedi. "
         "Mail linkine tıkladın mı? Screenshot klasörüne bak."
@@ -453,6 +600,37 @@ def dismiss_session_failed(page: Any) -> bool:
                 return True
             except Exception:  # noqa: BLE001
                 continue
+    return False
+
+
+def dismiss_cookie_consent(page: Any) -> bool:
+    """Breakout portal cookie banner — emir/giriş formunu engellemesin."""
+    for name in (
+        "Accept All Cookies",
+        "Accept all cookies",
+        "Accept All",
+        "Tümünü Kabul Et",
+        "Tüm çerezleri kabul et",
+        "Kabul Et",
+        "Accept",
+    ):
+        try:
+            btn = page.get_by_role("button", name=re.compile(re.escape(name), re.I))
+            if btn.count() > 0 and btn.first.is_visible():
+                btn.first.click(timeout=3000)
+                page.wait_for_timeout(400)
+                logger.info("Cookie banner kapatıldı: %s", name)
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        btn = page.get_by_text(re.compile(r"accept all cookies", re.I))
+        if btn.count() > 0 and btn.first.is_visible():
+            btn.first.click(timeout=3000)
+            page.wait_for_timeout(400)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     return False
 
 
@@ -676,22 +854,38 @@ def _page_has_order_form(page: Any) -> bool:
 
 def wait_for_terminal_positions_ui(page: Any, *, timeout_ms: int = 60_000) -> None:
     """
-    Terminal yüklendi mi? (emir formu şart değil — pozisyon taraması için).
-    Pozisyonlar sekmesi veya açık pozisyon listesi yeterli.
+    Terminal yüklendi mi? (pozisyon taraması için)
+    Emir formu (Limit/Buy) veya Pozisyonlar sekmesi yeterli — ikisi de olabilir.
     """
-    wait_through_cloudflare(page, timeout_ms=min(90_000, timeout_ms))
+    from indicator_bot.infrastructure.fund.tpsl_ui import open_positions_tab
+
+    wait_through_cloudflare(page, timeout_ms=min(60_000, timeout_ms))
     candidates = (
         "Pozisyonlar",
         "Positions",
         "Open positions",
+        "Open Positions",
         "Açık pozisyon",
         "Opening price",
         "Açılış fiyatı",
+        "No open positions",
+        "Açık pozisyon yok",
     )
     deadline = time.time() + timeout_ms / 1000.0
     while time.time() < deadline:
         if page_looks_like_cloudflare(page):
             wait_through_cloudflare(page, timeout_ms=30_000)
+
+        url = (page.url or "").lower()
+        if "trade.breakoutprop.com" in url and (
+            _page_has_order_form(page) or page_looks_like_terminal(page)
+        ):
+            open_positions_tab(page)
+            logger.info(
+                "Terminal trade sayfası hazır (emir formu — pozisyon taraması OK)"
+            )
+            return
+
         for label in candidates:
             try:
                 loc = page.get_by_text(label, exact=False)
@@ -700,13 +894,125 @@ def wait_for_terminal_positions_ui(page: Any, *, timeout_ms: int = 60_000) -> No
                     return
             except Exception:  # noqa: BLE001
                 pass
+
+        if page_looks_like_terminal(page):
+            open_positions_tab(page)
+            logger.info("Terminal UI görüldü — Pozisyonlar sekmesi açıldı")
+            return
+
         page.wait_for_timeout(500)
     raise TimeoutError(
         "Terminal pozisyonlar sekmesi yüklenmedi (Pozisyonlar/Open positions yok)."
     )
 
 
-def fill_portal_email(page: Any, email_addr: str) -> None:
+def _portal_scopes(page: Any) -> list[Any]:
+    """Ana sayfa + tüm iframe'ler (Privy dahil)."""
+    scopes: list[Any] = [page]
+    try:
+        for fr in page.frames:
+            if fr is page.main_frame:
+                continue
+            scopes.append(fr)
+    except Exception:  # noqa: BLE001
+        pass
+    return scopes
+
+
+def _portal_email_input_visible(page: Any) -> bool:
+    selectors = (
+        'input[type="email"]',
+        'input[name="email"]',
+        'input[autocomplete="email"]',
+        'input[placeholder*="mail" i]',
+        'input[placeholder*="Email" i]',
+        'input[id*="email" i]',
+    )
+    for scope in _portal_scopes(page):
+        for sel in selectors:
+            try:
+                loc = scope.locator(sel)
+                n = min(loc.count(), 6)
+                for i in range(n):
+                    if loc.nth(i).is_visible():
+                        return True
+            except Exception:  # noqa: BLE001
+                continue
+    try:
+        tb = page.get_by_role("textbox", name=re.compile(r"e-?mail", re.I))
+        if tb.count() > 0 and tb.first.is_visible():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def wait_for_portal_login_ui(page: Any, *, timeout_ms: int = 120_000) -> None:
+    """
+    Privy / e-posta giriş UI yüklenene kadar bekle.
+    Gerekirse Log in → Continue with email tıkla.
+    """
+    wait_through_cloudflare(page, timeout_ms=min(90_000, timeout_ms))
+    deadline = time.time() + timeout_ms / 1000.0
+    email_triggers = (
+        "Continue with email",
+        "Continue with Email",
+        "Email",
+        "E-posta",
+        "Log in with email",
+        "Sign in with email",
+    )
+    login_triggers = ("Log in", "Sign in", "Login", "Giriş yap", "Giriş")
+    while time.time() < deadline:
+        if _portal_email_input_visible(page):
+            return
+        clicked = False
+        for name in email_triggers:
+            try:
+                btn = page.get_by_role("button", name=re.compile(rf"^{re.escape(name)}$", re.I))
+                if btn.count() == 0:
+                    btn = page.get_by_text(re.compile(rf"^{re.escape(name)}$", re.I))
+                if btn.count() > 0 and btn.first.is_visible():
+                    btn.first.click(timeout=3000)
+                    page.wait_for_timeout(800)
+                    clicked = True
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if not clicked and not _portal_email_input_visible(page):
+            for name in login_triggers:
+                try:
+                    btn = page.get_by_role("button", name=re.compile(rf"^{re.escape(name)}$", re.I))
+                    if btn.count() == 0:
+                        btn = page.get_by_role("link", name=re.compile(rf"^{re.escape(name)}$", re.I))
+                    if btn.count() > 0 and btn.first.is_visible():
+                        btn.first.click(timeout=3000)
+                        page.wait_for_timeout(1000)
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+        # Privy embedded iframe
+        for sel in (
+            'iframe[src*="privy"]',
+            'iframe[title*="Privy" i]',
+            'iframe[id*="privy" i]',
+        ):
+            try:
+                fr = page.frame_locator(sel)
+                inner = fr.locator('input[type="email"], input[placeholder*="mail" i]')
+                if inner.count() > 0 and inner.first.is_visible():
+                    return
+            except Exception:  # noqa: BLE001
+                continue
+        page.wait_for_timeout(700)
+
+
+def fill_portal_email(
+    page: Any,
+    email_addr: str,
+    *,
+    shots_dir: Path | None = None,
+) -> None:
     """
     Portal sign-in: e-posta yaz + gönder.
     Cloudflare bekle + Privy iframe içi input ara.
@@ -715,8 +1021,9 @@ def fill_portal_email(page: Any, email_addr: str) -> None:
     if not email_addr:
         raise ValueError("breakout_email boş")
 
-    wait_through_cloudflare(page, timeout_ms=90_000)
-    page.wait_for_timeout(800)
+    wait_for_portal_login_ui(page, timeout_ms=120_000)
+    dismiss_cookie_consent(page)
+    page.wait_for_timeout(500)
 
     # Bazen önce "Email" / "Continue with email" tıklanır
     for name in (
@@ -744,23 +1051,26 @@ def fill_portal_email(page: Any, email_addr: str) -> None:
         'input[autocomplete="email"]',
         'input[placeholder*="mail" i]',
         'input[placeholder*="Email" i]',
+        'input[placeholder*="Type your email" i]',
         'input[id*="email" i]',
         'input[type="text"]',
     )
 
     def _scopes() -> list[Any]:
-        scopes: list[Any] = [page]
-        try:
-            for fr in page.frames:
-                if fr is page.main_frame:
-                    continue
-                scopes.append(fr)
-        except Exception:  # noqa: BLE001
-            pass
+        scopes = _portal_scopes(page)
+        for sel in (
+            'iframe[src*="privy"]',
+            'iframe[title*="Privy" i]',
+            'iframe[id*="privy" i]',
+        ):
+            try:
+                scopes.append(page.frame_locator(sel))
+            except Exception:  # noqa: BLE001
+                pass
         return scopes
 
     filled = False
-    deadline = time.time() + 45.0
+    deadline = time.time() + 60.0
     while time.time() < deadline and not filled:
         for scope in _scopes():
             for sel in selectors:
@@ -787,9 +1097,24 @@ def fill_portal_email(page: Any, email_addr: str) -> None:
             if filled:
                 break
         if not filled:
+            try:
+                tb = page.get_by_role("textbox", name=re.compile(r"e-?mail", re.I))
+                if tb.count() > 0 and tb.first.is_visible():
+                    tb.first.click(timeout=2000)
+                    tb.first.fill(email_addr)
+                    filled = True
+                    logger.info("Portal e-posta yazıldı (role=textbox)")
+            except Exception:  # noqa: BLE001
+                pass
+        if not filled:
             page.wait_for_timeout(700)
 
     if not filled:
+        if shots_dir:
+            try:
+                shot(page, shots_dir, "portal_email_not_found")
+            except Exception:  # noqa: BLE001
+                pass
         raise RuntimeError(
             "Portal e-posta kutusu bulunamadı "
             "(Cloudflare/Privy yüklenmemiş olabilir — headed pencerede sayfayı kontrol et)."
@@ -828,6 +1153,35 @@ def fill_portal_email(page: Any, email_addr: str) -> None:
     logger.info("Portal e-posta: Enter ile gönderildi")
 
 
+def fill_portal_email_with_retry(
+    page: Any,
+    email_addr: str,
+    *,
+    retries: int = 4,
+    log: Any | None = None,
+    shots_dir: Path | None = None,
+) -> None:
+    """Cloudflare/Privy gecikmesi için portal e-posta doldurmayı yeniden dene."""
+    out = log or (lambda _m: None)
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            if attempt > 0:
+                out(f"  → Portal yeniden deneme ({attempt + 1}/{retries})…")
+                page.goto(
+                    DEFAULT_PORTAL_URL,
+                    wait_until="domcontentloaded",
+                    timeout=60_000,
+                )
+                page.wait_for_timeout(1500)
+            fill_portal_email(page, email_addr, shots_dir=shots_dir)
+            return
+        except RuntimeError as exc:
+            last_err = exc
+            page.wait_for_timeout(2000)
+    raise last_err or RuntimeError("Portal e-posta yazılamadı")
+
+
 # Privy / Breakout: ekranda sayı gösterilir → kullanıcı mailde aynı sayıyı işaretler.
 _CONFIRM_PAGE_HINTS = (
     "check your email",
@@ -849,6 +1203,144 @@ def page_looks_like_email_confirm(page: Any) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return any(h in body for h in _CONFIRM_PAGE_HINTS)
+
+
+def page_looks_like_auth_popup(page: Any) -> bool:
+    """Mail linki sonrası 'You're authenticated, close this window' popup sekmesi."""
+    try:
+        body = (page.inner_text("body") or "").lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        "authenticated" in body and "close this window" in body
+    ) or "you're authenticated" in body
+
+
+def dismiss_auth_popup_pages(context: Any, *, keep_page: Any | None = None) -> int:
+    """Auth tamam popup sekmelerini kapat."""
+    closed = 0
+    for p in list(context.pages):
+        if keep_page is not None and p is keep_page:
+            continue
+        try:
+            if page_looks_like_auth_popup(p):
+                logger.info("Auth popup kapatılıyor: %s", p.url or "")
+                p.close()
+                closed += 1
+        except Exception:  # noqa: BLE001
+            continue
+    return closed
+
+
+def _navigate_main_to_dashboard(page: Any, *, log: Any | None = None) -> None:
+    """Onay sonrası ana sekmeyi dashboard'a götür."""
+    out = log or (lambda _m: None)
+    if page_looks_like_dashboard(page) or page_looks_like_terminal(page):
+        return
+    out("  → Dashboard açılıyor…")
+    page.goto(DEFAULT_DASHBOARD_URL, wait_until="domcontentloaded", timeout=60_000)
+    wait_through_cloudflare(page, timeout_ms=60_000)
+    page.wait_for_timeout(2000)
+
+
+def open_confirm_link_in_side_tab(
+    context: Any,
+    link: str,
+    *,
+    timeout_s: float = 60.0,
+    log: Any | None = None,
+) -> bool:
+    """
+    Yedek: onay linkini ayrı sekmede aç.
+    Returns True = authenticated veya dashboard görüldü.
+    """
+    out = log or (lambda _m: None)
+    popup = context.new_page()
+    try:
+        logger.info("Onay linki ayrı sekmede açılıyor: %s…", link[:80])
+        popup.goto(link, wait_until="domcontentloaded")
+        popup.wait_for_timeout(1200)
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if page_looks_like_auth_popup(popup):
+                logger.info("Onay sekmesi authenticated — kapatılıyor")
+                popup.close()
+                return True
+            if page_looks_like_dashboard(popup) or page_looks_like_terminal(popup):
+                logger.info("Onay sekmesi dashboard/terminal — kapatılıyor")
+                popup.close()
+                return True
+            if page_looks_like_sign_in(popup):
+                out(f"  → Yedek sekme sign-in'e düştü: {popup.url or ''}")
+                popup.close()
+                return False
+            if popup.is_closed():
+                return False
+            popup.wait_for_timeout(500)
+        final_url = popup.url or ""
+        popup.close()
+        return "sign-in" not in final_url.lower() and "/login" not in final_url.lower()
+    except Exception:  # noqa: BLE001
+        try:
+            if not popup.is_closed():
+                popup.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
+def open_confirm_link_for_login(
+    page: Any,
+    context: Any,
+    link: str,
+    *,
+    timeout_s: float = 90.0,
+    log: Any | None = None,
+) -> None:
+    """
+    Privy onay: ana sekme mail bekler, link AYRI sekmede açılır.
+    Auth popup kapanınca ana sekme dashboard'a geçer.
+    """
+    out = log or (lambda _m: None)
+    link = (link or "").strip()
+    if not link:
+        raise ValueError("onay linki boş")
+
+    out("  → Mail onay linki ayrı sekmede açılıyor (ana sekme bekliyor)…")
+    logger.info("Onay linki side-tab: %s…", link[:80])
+    open_confirm_link_in_side_tab(context, link, timeout_s=min(45.0, timeout_s), log=out)
+    dismiss_auth_popup_pages(context, keep_page=page)
+    try:
+        page.bring_to_front()
+    except Exception:  # noqa: BLE001
+        pass
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        dismiss_auth_popup_pages(context, keep_page=page)
+        if page_looks_like_dashboard(page) or page_looks_like_terminal(page):
+            return
+        for p in list(context.pages):
+            try:
+                if p.is_closed() or p is page:
+                    continue
+                if page_looks_like_dashboard(p) or page_looks_like_terminal(p):
+                    try:
+                        page.goto(p.url, wait_until="domcontentloaded", timeout=30_000)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if page_looks_like_dashboard(page) or page_looks_like_terminal(page):
+                        return
+            except Exception:  # noqa: BLE001
+                continue
+        page.wait_for_timeout(800)
+
+    _navigate_main_to_dashboard(page, log=out)
+    if page_looks_like_sign_in(page):
+        raise RuntimeError(
+            "Mail onayı sonrası giriş tamamlanmadı — hâlâ sign-in. "
+            f"URL: {page.url or '?'}"
+        )
 
 
 def extract_confirm_number(page: Any) -> str | None:
@@ -984,7 +1476,7 @@ def login_email_confirm_flow(
         except Exception as exc:  # noqa: BLE001
             logger.warning("on_number callback hata: %s", exc)
 
-    state = wait_for_login_success(page, timeout_ms=timeout_ms)
+    state = wait_for_login_success(page, timeout_ms=timeout_ms, context=context)
     if shots_dir:
         shot(page, shots_dir, "confirm_04_logged_in")
     return state
@@ -1000,30 +1492,35 @@ def login_imap_email_confirm_flow(
     mail_timeout_sec: float = 180.0,
     timeout_ms: int = 600_000,
     shots_dir: Path | None = None,
+    log: Any | None = None,
 ) -> str:
     """
     Tam otomatik Privy onayı:
       1) E-posta yaz → gönder
       2) Ekrandaki sayıyı oku
-      3) IMAP ile mailde aynı sayının linkine tıkla (page.goto)
+      3) IMAP ile mailde aynı sayının linkine tıkla (ayrı sekme)
       4) Dashboard/terminal gelince dön
     """
     import time as _time
 
     from indicator_bot.infrastructure.fund.email_inbox import find_confirm_link
 
+    out = log or (lambda _m: None)
+
     page.goto(portal_url, wait_until="domcontentloaded")
     wait_through_cloudflare(page, timeout_ms=90_000)
     if shots_dir:
         shot(page, shots_dir, "imap_01_portal")
     t0 = _time.time()
-    fill_portal_email(page, email_addr)
+    out("  → Portal e-posta alanı dolduruluyor…")
+    fill_portal_email_with_retry(page, email_addr, log=out, shots_dir=shots_dir)
     page.wait_for_timeout(1500)
     if shots_dir:
         shot(page, shots_dir, "imap_02_email_sent")
 
     number = wait_for_confirm_number(page, timeout_ms=90_000)
     logger.info("IMAP otomatik onay — ekran sayısı: %s", number)
+    out(f"  → Ekran sayısı: {number} — Gmail/IMAP mail bekleniyor…")
     if shots_dir:
         shot(page, shots_dir, "imap_03_number")
 
@@ -1035,10 +1532,16 @@ def login_imap_email_confirm_flow(
     body = magic.raw_preview
     link = find_confirm_link(body, number) or magic.best_link
     code = magic.best_code if magic.best_code == number else None
-
+    out(f"  → Mail bulundu — onay linki açılıyor (sayı={number})…")
     if link:
-        logger.info("Onay linki açılıyor (sayı=%s): %s…", number, link[:80])
-        page.goto(link, wait_until="domcontentloaded")
+        logger.info("Onay linki (sayı=%s): ana sekme…", number)
+        open_confirm_link_for_login(page, context, link, log=out)
+        dismiss_auth_popup_pages(context, keep_page=page)
+        try:
+            page.bring_to_front()
+        except Exception:  # noqa: BLE001
+            pass
+        page.wait_for_timeout(1500)
         if shots_dir:
             shot(page, shots_dir, "imap_04_confirm_link")
     elif code:
@@ -1054,7 +1557,7 @@ def login_imap_email_confirm_flow(
             f"Konu: {magic.subject!r}"
         )
 
-    state = wait_for_login_success(page, timeout_ms=timeout_ms)
+    state = wait_for_login_success(page, timeout_ms=timeout_ms, context=context)
     if shots_dir:
         shot(page, shots_dir, "imap_05_logged_in")
     return state
@@ -1116,8 +1619,13 @@ def auto_login_via_imap(
     code = magic.best_code
 
     if link:
-        logger.info("Magic link açılıyor: %s…", link[:80])
-        page.goto(link, wait_until="domcontentloaded")
+        logger.info("Magic link ana sekmede açılıyor: %s…", link[:80])
+        open_confirm_link_for_login(page, context, link)
+        dismiss_auth_popup_pages(context, keep_page=page)
+        try:
+            page.bring_to_front()
+        except Exception:  # noqa: BLE001
+            pass
         if shots_dir:
             shot(page, shots_dir, "auto_03_magic_link")
     elif code:
@@ -1534,6 +2042,79 @@ def fill_limit_price_qty(page: Any, *, price: str, qty: str) -> None:
     logger.info("Limit dolduruldu price=%s qty=%s", price, qty)
 
 
+def read_available_to_trade_usd(page: Any) -> float | None:
+    """Emir formu 'Available to trade' / 'İşlem için kullanılabilir' bakiyesi."""
+    try:
+        body = page.inner_text("body") or ""
+    except Exception:  # noqa: BLE001
+        return None
+    for pat in (
+        r"Available to trade[^\d$]*\$?\s*([\d,]+(?:\.\d+)?)",
+        r"İşlem için kullanılabilir[^\d$]*\$?\s*([\d,]+(?:\.\d+)?)",
+        r"Available to trade[^\d]*([\d,]+(?:\.\d+)?)\s*USD",
+    ):
+        m = re.search(pat, body, re.I)
+        if m:
+            try:
+                return float(m.group(1).replace(",", ""))
+            except ValueError:
+                pass
+    return None
+
+
+def cap_qty_by_available_margin(
+    qty: float,
+    entry: float,
+    available_usd: float | None,
+    *,
+    leverage: float = 2.0,
+) -> tuple[float, str | None]:
+    """
+    Breakout ~2x: marj ≈ notional / kaldıraç.
+    Yetersiz marj varsa qty kırp veya None + hata döndür.
+    """
+    if qty <= 0 or entry <= 0:
+        return qty, None
+    if available_usd is None or available_usd <= 0:
+        return qty, "Breakout kullanılabilir marj 0 — yeni emir sığmaz"
+    max_notional = available_usd * max(leverage, 1.0) * 0.95
+    notional = qty * entry
+    if notional <= max_notional:
+        return qty, None
+    capped = max_notional / entry
+    if capped <= 0:
+        return qty, f"Yetersiz marj (available≈{available_usd:.2f} USD)"
+    logger.info(
+        "Qty marja göre kırpıldı %.4f → %.4f (available=%.2f max_notional≈%.2f)",
+        qty,
+        capped,
+        available_usd,
+        max_notional,
+    )
+    return capped, None
+
+
+def fill_complete_limit_form(
+    page: Any,
+    *,
+    price: str,
+    qty: str,
+    side: str,
+    stop: float | None = None,
+    tp: float | None = None,
+) -> None:
+    """
+    Limit emir formu: fiyat+miktar → TP/SL → fiyat+miktar tekrar (TP/SL kutusu bozabilir).
+    """
+    fill_limit_price_qty(page, price=price, qty=qty)
+    if stop is not None or tp is not None:
+        fill_order_form_tpsl(page, stop=stop, tp=tp)
+        page.wait_for_timeout(350)
+        fill_limit_price_qty(page, price=price, qty=qty)
+    assert_limit_form_ready(page, price=price, qty=qty)
+    logger.info("Limit form hazır %s price=%s qty=%s tp=%s sl=%s", side, price, qty, tp, stop)
+
+
 def _fmt_price(value: float | str) -> str:
     f = float(value)
     if abs(f - int(f)) < 1e-12:
@@ -1759,7 +2340,124 @@ def submit_order(page: Any, side: str = "LONG") -> None:
     if not confirm_order_dialog(page, skip_future=True):
         # Modal gecikmeli açılabilir
         page.wait_for_timeout(800)
-        confirm_order_dialog(page, skip_future=True)
+        if not confirm_order_dialog(page, skip_future=True):
+            err = form_validation_error(page)
+            if err:
+                raise RuntimeError(f"Emir onaylanmadı — form hatası: {err}")
+
+
+def _click_open_orders_tab(page: Any) -> bool:
+    for name in ("Açık emirler", "Open orders", "Open Orders"):
+        tab = page.get_by_text(name, exact=False)
+        if tab.count() > 0:
+            try:
+                tab.first.click()
+                page.wait_for_timeout(700)
+                return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+def form_validation_error(page: Any) -> str | None:
+    """Emir formu / sayfa üzerinde görünür doğrulama hatası."""
+    patterns = (
+        r"Must be a positive number",
+        r"pozitif bir sayı",
+        r"required field",
+        r"zorunlu",
+        r"insufficient",
+        r"yetersiz",
+        r"exceed",
+        r"maximum",
+        r"minimum",
+        r"invalid",
+        r"geçersiz",
+    )
+    for pat in patterns:
+        loc = page.get_by_text(re.compile(pat, re.I))
+        try:
+            if loc.count() > 0 and loc.first.is_visible():
+                return (loc.first.inner_text() or pat).strip()[:200]
+        except Exception:  # noqa: BLE001
+            return pat
+    return None
+
+
+def assert_limit_form_ready(page: Any, *, price: str, qty: str) -> None:
+    """Limit göndermeden önce form hatası var mı kontrol et."""
+    del price, qty  # ileride input değeri okuma eklenebilir
+    err = form_validation_error(page)
+    if err:
+        raise RuntimeError(f"Emir formu doğrulanmadı: {err}")
+
+
+def verify_open_limit_order(
+    page: Any,
+    *,
+    symbol: str,
+    side: str,
+    price: float,
+    qty: float,
+    timeout_s: float = 10.0,
+) -> bool:
+    """
+    Open orders sekmesinde limit emrinin göründüğünü doğrula.
+    Worker hızlı-limit modunda yanlış pozitif 'done' önler.
+    """
+    from indicator_bot.infrastructure.fund.tpsl_ui import symbol_needle
+
+    needle = symbol_needle(symbol).lower()
+    side_u = side.upper()
+    deadline = time.time() + timeout_s
+    empty_re = re.compile(
+        r"no open orders|start trading|açık emir yok|henüz açık emir",
+        re.I,
+    )
+
+    while time.time() < deadline:
+        _click_open_orders_tab(page)
+        page.wait_for_timeout(500)
+        try:
+            body = page.inner_text("body") or ""
+        except Exception:  # noqa: BLE001
+            body = ""
+        low = body.lower()
+
+        if empty_re.search(body) and needle not in low:
+            time.sleep(0.4)
+            continue
+        if needle not in low:
+            time.sleep(0.4)
+            continue
+
+        nums: list[float] = []
+        for m in re.finditer(r"[\d,]+\.?\d*", body.replace(",", "")):
+            try:
+                nums.append(float(m.group()))
+            except ValueError:
+                pass
+
+        price_ok = any(
+            abs(n - price) / max(abs(price), 1e-12) < 0.02 for n in nums
+        )
+        qty_ok = any(
+            abs(n - qty) / max(abs(qty), 1e-12) < 0.08 for n in nums if n > 0.5
+        )
+        if side_u in ("SHORT", "SELL"):
+            side_ok = any(k in low for k in ("short", "sell", "satış", "kısa"))
+        else:
+            side_ok = any(k in low for k in ("long", "buy", "alış", "uzun"))
+
+        if price_ok and qty_ok and side_ok:
+            logger.info("Açık limit doğrulandı: %s %s", symbol, side)
+            return True
+        if needle in low and re.search(r"cancel|iptal", body, re.I):
+            logger.info("Açık emir satırı (sembol+iptal): %s", symbol)
+            return True
+        time.sleep(0.5)
+
+    return False
 
 
 def cancel_open_orders(page: Any) -> int:
@@ -1767,12 +2465,7 @@ def cancel_open_orders(page: Any) -> int:
     'Açık emirler' sekmesinde İptal / Cancel tıkla.
     Returns: tıklanan iptal sayısı (tahmini).
     """
-    for name in ("Açık emirler", "Open orders", "Open Orders"):
-        tab = page.get_by_text(name, exact=False)
-        if tab.count() > 0:
-            tab.first.click()
-            page.wait_for_timeout(500)
-            break
+    _click_open_orders_tab(page)
     n = 0
     for _ in range(5):
         btn = page.get_by_role(

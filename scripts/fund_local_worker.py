@@ -27,6 +27,15 @@ if str(ROOT) not in sys.path:
 
 WATCHLIST_PATH = ROOT / "data" / "fund_worker_watchlist.json"
 WATCH_POLL_SEC = 30.0
+CF_BACKOFF_SEC = 90.0
+SESSION_PROBE_SEC = 180.0
+SESSION_RETRY_SEC = 45.0
+REAUTH_COOLDOWN_SEC = 300.0
+_last_cf_backoff_until = 0.0
+_last_session_probe = 0.0
+_last_reauth_attempt = 0.0
+_session_ok = True
+WORKER_BUILD = "2026-03-24-positions"
 
 
 def _load_dotenv(path: Path) -> None:
@@ -83,6 +92,71 @@ def _http_json(
             break
     err_msg = str(last_err) if last_err else "bağlantı hatası"
     return {"ok": False, "error": err_msg, "_http_status": 0}
+
+
+def _ensure_breakout_session(settings: Any, *, force: bool = False) -> bool:
+    """Oturum düşmüşse breakout_session_login akışını senkron çalıştır."""
+    global _last_session_probe, _session_ok
+
+    now = time.time()
+    if not force and _session_ok and now - _last_session_probe < SESSION_PROBE_SEC:
+        return True
+
+    from indicator_bot.infrastructure.fund.session_watch import (
+        ensure_breakout_session_for_worker,
+        is_breakout_session_error,
+        read_session_status,
+    )
+
+    _last_session_probe = now
+    ok = ensure_breakout_session_for_worker(settings, log=print, force=force)
+    _session_ok = ok
+    if not ok and not force:
+        st = read_session_status(settings)
+        if is_breakout_session_error(str(st.get("note") or "")):
+            ok = ensure_breakout_session_for_worker(settings, log=print, force=True)
+            _session_ok = ok
+    return ok
+
+
+def _is_true_session_drop(exc: BaseException | str) -> bool:
+    """UI/CF geçici hatası değil, gerçek oturum düşmesi mi."""
+    from indicator_bot.infrastructure.fund.session_watch import is_breakout_session_error
+
+    low = str(exc).lower()
+    if any(
+        k in low
+        for k in (
+            "pozisyonlar sekmesi",
+            "pozisyonlar/open positions",
+            "emir formu",
+            "buy/sell/limit",
+            "cloudflare",
+            "bot koruması",
+            "asyncio loop",
+        )
+    ):
+        return False
+    return is_breakout_session_error(low)
+
+
+def _maybe_reauth_from_error(settings: Any, exc: BaseException | str) -> bool:
+    global _last_reauth_attempt, _session_ok
+
+    if not _is_true_session_drop(exc):
+        return False
+
+    now = time.time()
+    if now - _last_reauth_attempt < REAUTH_COOLDOWN_SEC:
+        remain = int(REAUTH_COOLDOWN_SEC - (now - _last_reauth_attempt))
+        print(f"… Reauth bekleme ({remain} sn) — terminal açıksa dokunulmuyor")
+        return False
+
+    print(f"! Oturum hatası algılandı: {exc}")
+    _last_reauth_attempt = now
+    ok = _ensure_breakout_session(settings, force=True)
+    _session_ok = ok
+    return ok
 
 
 def _job_expired(payload: dict[str, Any], *, grace_sec: float = 120.0) -> str | None:
@@ -177,6 +251,12 @@ def _process_watchlist(
                 "cloudflare",
             )
         ):
+            if _is_true_session_drop(exc):
+                _maybe_reauth_from_error(settings, exc)
+            else:
+                print(f"! watchlist UI hatası (reauth yok): {exc}")
+            return
+        if _maybe_reauth_from_error(settings, exc):
             return
         print(f"! watchlist tarama hatası: {exc}")
         save_watchlist(items, WATCHLIST_PATH)
@@ -239,6 +319,14 @@ def _push_breakout_live_sync(
     token: str,
 ) -> list[dict[str, Any]] | None:
     """Breakout Terminal canlı özet → sunucu panel + DB upsert. Başarılıysa pozisyon listesi döner."""
+    global _last_cf_backoff_until
+
+    now = time.time()
+    if now < _last_cf_backoff_until:
+        remain = int(_last_cf_backoff_until - now)
+        print(f"… CF bekleme ({remain} sn) — spam önleme")
+        return None
+
     from indicator_bot.infrastructure.fund.playwright_orders import (
         scan_breakout_live_snapshot,
     )
@@ -246,12 +334,27 @@ def _push_breakout_live_sync(
     try:
         snap = scan_breakout_live_snapshot(settings)
     except Exception as exc:  # noqa: BLE001
-        msg = str(exc).lower()
-        if any(k in msg for k in ("cloudflare", "emir formu", "pozisyonlar", "storage yok")):
+        msg = str(exc)
+        if any(k in msg.lower() for k in ("cloudflare", "emir formu", "pozisyonlar", "storage yok")):
+            _last_cf_backoff_until = time.time() + CF_BACKOFF_SEC
             print(f"! Breakout canlı sync atlandı (Cloudflare/oturum): {exc}")
+            if _is_true_session_drop(exc):
+                _maybe_reauth_from_error(settings, exc)
+                print(
+                    f"  → {CF_BACKOFF_SEC:.0f} sn sonra tekrar. "
+                    "Oturum otomatik yenileniyor (IMAP/email-confirm)."
+                )
+            else:
+                print(f"  → {CF_BACKOFF_SEC:.0f} sn sonra tekrar (UI/CF — reauth yok).")
+            return None
+        if _maybe_reauth_from_error(settings, exc):
             return None
         print(f"! Breakout canlı sync hatası: {exc}")
         return None
+
+    _last_cf_backoff_until = 0.0
+    global _session_ok
+    _session_ok = True
 
     positions = snap.get("positions") or []
     resp = _http_json(
@@ -303,6 +406,9 @@ def _sync_fund_open_positions_from_live(
         if p.get("symbol") and p.get("side")
     }
 
+    from collections import defaultdict
+
+    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
     for it in db_opens:
         sym = str(it.get("symbol") or "").upper()
         side = str(it.get("side") or "").upper()
@@ -311,19 +417,29 @@ def _sync_fund_open_positions_from_live(
             continue
         if (sym, side) in visible:
             continue
-        close_resp = _http_json(
-            "POST",
-            f"{server}/api/fund/open/mark-closed",
-            token=token,
-            body={"position_id": pid},
-            timeout=30.0,
-        )
-        if close_resp.get("ok") and not close_resp.get("skipped"):
-            reason = close_resp.get("close_reason", "?")
-            pnl = close_resp.get("pnl_quote")
-            print(f"✓ open sync kapandı {sym} {side} #{pid} → {reason} pnl={pnl}")
-        elif not close_resp.get("ok"):
-            print(f"! open sync kapatma hata {sym} #{pid}: {close_resp}")
+        groups[(sym, side)].append(int(pid))
+
+    for (sym, side), pids in groups.items():
+        pids.sort(reverse=True)
+        for i, pid in enumerate(pids):
+            notify = i == 0
+            close_resp = _http_json(
+                "POST",
+                f"{server}/api/fund/open/mark-closed",
+                token=token,
+                body={"position_id": pid, "notify": notify},
+                timeout=30.0,
+            )
+            if close_resp.get("ok") and not close_resp.get("skipped"):
+                reason = close_resp.get("close_reason", "?")
+                pnl = close_resp.get("pnl_quote")
+                tg = " 📱" if close_resp.get("telegram_sent") else ""
+                print(
+                    f"✓ open sync kapandı {sym} {side} #{pid} → {reason} "
+                    f"pnl={pnl}{tg}"
+                )
+            elif not close_resp.get("ok"):
+                print(f"! open sync kapatma hata {sym} #{pid}: {close_resp}")
 
 
 def _sync_fund_open_positions(
@@ -366,7 +482,9 @@ def _sync_fund_open_positions(
                 "cloudflare",
             )
         ):
-            # Sunucu tracker ±%1 ile kapatır; UI yoksa spam yapma.
+            _maybe_reauth_from_error(settings, exc)
+            return
+        if _maybe_reauth_from_error(settings, exc):
             return
         print(f"! open sync Breakout tarama hatası: {exc}")
         return
@@ -417,6 +535,13 @@ def _run_job(
         payload = {}
 
     if action == "place_limit":
+        if not _ensure_breakout_session(settings):
+            return (
+                False,
+                {},
+                "Breakout oturumu kapalı — otomatik giriş denendi, başarısız. "
+                "BREAKOUT_IMAP_PASSWORD veya mail onayı gerekli.",
+            )
         symbol = str(payload.get("symbol") or "DOGEUSDT")
         side = str(payload.get("side") or "LONG")
         price = float(payload["price"])
@@ -445,15 +570,10 @@ def _run_job(
                 {},
                 "place_limit için stop ve tp zorunlu — korumasız emir basılmadı",
             )
-        from indicator_bot.infrastructure.fund.sizing import cap_fund_qty, round_fund_qty
-        from indicator_bot.infrastructure.runtime_config import RuntimeConfig
+        # Miktar sunucuda fund_risk_r + max_notional ile hesaplandı — PC'de yeniden kırpma.
+        from indicator_bot.infrastructure.fund.sizing import round_fund_qty
 
-        rc = RuntimeConfig(str(ROOT / "data" / "runtime_config.json"))
-        cfg = rc.get()
-        bal = float(cfg.get("fund_paper_balance_usdt") or 10_000)
-        max_not = float(cfg.get("fund_max_notional_usdt") or 0) or None
-        qty = cap_fund_qty(qty, price, balance_usdt=bal, max_notional_usdt=max_not)
-        qty = round_fund_qty(qty, price)
+        qty = round_fund_qty(float(qty), price)
         try:
             cancel_limits_via_playwright(settings, symbol=symbol)
         except Exception as exc:  # noqa: BLE001
@@ -550,37 +670,49 @@ def main() -> int:
 
     settings = load_settings()
 
+    import atexit
+    from indicator_bot.infrastructure.fund.playwright_orders import _close_watch_session
+
+    atexit.register(_close_watch_session)
+
     print("=== Fund local worker ===")
+    print(f"build={WORKER_BUILD}")
     print(f"server={server}")
     print(f"worker_id={args.worker_id}")
     print(f"poll={args.poll}s")
     print("Limit hızlı basılır; fill+TP/SL watchlist ile izlenir (30 sn).")
-    wh = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "true").strip().lower()
+    wh = (os.environ.get("BREAKOUT_WATCH_HEADLESS") or "false").strip().lower()
     ph = (os.environ.get("BREAKOUT_PLAYWRIGHT_HEADLESS") or "true").strip().lower()
     watch_headless = wh not in ("0", "false", "no")
     order_headless = ph not in ("0", "false", "no")
     print(
-        "Canli sync + watchlist: "
-        + ("headless (arka plan, pencere yok)" if watch_headless else "headed (gorunur tarayici)")
+        "Canli sync: "
         + (
-            " · CF fallback=headed acik"
+            "headless arka plan"
             if watch_headless
-            and (os.environ.get("BREAKOUT_WATCH_HEADED_FALLBACK") or "").strip().lower()
-            in ("1", "true", "yes")
-            else ""
+            else "headed kalici Chrome (tek pencere, CF icin onerilen)"
         )
     )
     print(
         "Emir basma (place_limit): "
         + ("headless" if order_headless else "headed (gorunur tarayici)")
     )
+    print("Oturum düşerse otomatik: breakout_session_login (IMAP veya email-confirm)")
     print("Ctrl+C ile dur.\n")
+
+    if not _ensure_breakout_session(settings, force=False):
+        print("! Başlangıç oturumu yok — döngüde otomatik giriş denenecek")
 
     claim_url = f"{server}/api/fund/jobs/claim"
     last_watch = 0.0
 
     while True:
         try:
+            if not _ensure_breakout_session(settings):
+                print(f"… Oturum bekleniyor ({SESSION_RETRY_SEC:.0f} sn)")
+                time.sleep(SESSION_RETRY_SEC)
+                continue
+
             now = time.time()
             if now - last_watch >= WATCH_POLL_SEC:
                 live_positions = _push_breakout_live_sync(
@@ -631,6 +763,8 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001
                 ok, result, err = False, {}, str(exc)
                 print(f"✗ job #{job_id} exception: {exc}")
+                if _maybe_reauth_from_error(settings, exc):
+                    err = f"{err} (oturum yenileme denendi — sonraki job tekrar dener)"
 
             complete_url = f"{server}/api/fund/jobs/{job_id}/complete"
             done = _http_json(
@@ -652,6 +786,7 @@ def main() -> int:
                 return 0 if ok else 3
         except KeyboardInterrupt:
             print("\nDurdu.")
+            _close_watch_session()
             return 0
         except Exception as exc:  # noqa: BLE001
             print(f"! döngü hata: {exc}")
